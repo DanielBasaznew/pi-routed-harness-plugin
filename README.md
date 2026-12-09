@@ -23,7 +23,29 @@ Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`)
 - `MEMO.md` — One-page recommendation memo to Copperline's VP of Engineering
 
 ## Setup & Versions
-*(To be pinned once Pi and Harbor are installed and tested)*
-- Pi (`@earendil-works/pi-coding-agent`): TBD
+- Pi (`@earendil-works/pi-coding-agent`): 1.8.0
 - Harbor: TBD
 - Agent Adapter: TBD
+
+## Step 2 integration probe
+
+Run the following inside a dedicated container with the checkout and Node.js 22.20.0. Make two physical models available through Pi's normal provider authentication and pass only their model IDs to the extension. Use a fresh trace path for each run.
+
+```sh
+npm ci
+export ROUTED_HARNESS_MODEL_A='provider-a/model-a'
+export ROUTED_HARNESS_MODEL_B='provider-b/model-b'
+export ROUTED_HARNESS_TRACE="$PWD/traces/probe.jsonl"
+
+./node_modules/.bin/pi --no-extensions --extension ./src/index.ts \
+  --list-models
+./node_modules/.bin/pi --no-extensions --extension ./src/index.ts \
+  --model routed-harness/probe --no-session --print --mode json \
+  'Use the read tool to read README.md exactly once. After the tool returns, report the first heading.'
+```
+
+The temporary rule sends each new user request to A and sends a continuation after a tool result to B. Retries reuse the failed model when Pi identifies it. The eventual routing policy is a separate step.
+
+The JSONL trace contains a load marker and a record for each observed assistant call. Compare `selected` with `dispatched`, then confirm that the continuation records A as `previous` and B as `dispatched`. Usage and cache tokens are Pi-normalized provider telemetry. Latency uses Pi's response duration when available, with a labeled route-to-message fallback. Direct routes such as compaction and calls that settle without a matching response have separate records for the decision only.
+
+Run the automated probe tests with `npm test`.
