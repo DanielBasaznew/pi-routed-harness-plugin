@@ -10,6 +10,14 @@ dist/
 __pycache__/
 *.pyc
 .venv/
+npm-debug.log*
+
+# Temp, editor & cache artifacts
+*.tmp
+*.bak
+*.swp
+.pytest_cache/
+.mypy_cache/
 
 # OS / WSL metadata
 *:Zone.Identifier

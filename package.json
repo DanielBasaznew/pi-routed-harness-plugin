@@ -1,0 +1,26 @@
+{
+  "name": "week-1",
+  "version": "1.0.0",
+  "description": "Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`) evaluated via Harbor on SWE-rebench.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DanielBasaznew/pi-routed-harness-plugin.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/DanielBasaznew/pi-routed-harness-plugin/issues"
+  },
+  "homepage": "https://github.com/DanielBasaznew/pi-routed-harness-plugin#readme",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0"
+  }
+}
