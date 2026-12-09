@@ -1,0 +1,212 @@
+# Local draft. The scenario action bridge requires confirmation before import.
+id: prompt-cache-loss
+version: 1.0.0
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.0.0
+title: The warm-session budget misses
+clock_origin: '2026-12-08T14:00:00Z'
+brief:
+  template: stakeholder-report
+  template_version: 1.0.0
+  fields:
+    on_call_for: Copperline's engineering agent pilot
+    now: '14:15'
+    deadline: '14:45'
+    nothing_paged: true
+    goal: Establish the cause from evidence, limit impact and verify the next safe step.
+    reporter: dana
+    channel: chat
+    when: '14:15'
+    saw: Review spend has jumped since the last snapshot while reviewers say their workload looks normal.
+    impact: FinOps must update the release budget by 14:45, and repeated paid reviews can exceed the allocation.
+    ask: Explain the cost increase and cap exposure while protecting the review backlog.
+duration_virtual_ms: 2700000
+seed_policy:
+  fixed: 1
+ai_modes:
+- none
+- mcp_agent
+split: dev
+licence: proprietary
+beats:
+- id: b-window
+  at:
+    t_virtual_ms: 600000
+  effect:
+    type: noop
+    params: {}
+- id: b-page
+  at:
+    t_virtual_ms: 900000
+  effect:
+    type: solver.page
+    params: {}
+personas:
+- id: dana
+  role: FinOps analyst
+  display_name: Dana · FinOps
+  tone: Direct, responds with the evidence I have.
+  knowledge_scope:
+  - f-101
+  facts:
+  - id: f-101
+    text: The daily dashboard is too coarse for this. Compare this review window to the prior one.
+  disclosure:
+  - fact_id: f-101
+    when_asked_about:
+    - window
+  fallback_reply: Which lane, time window or record do you want me to check?
+  suggested_questions:
+  - text: What can you tell me about window?
+    about:
+    - window
+  card:
+    background: I work at Copperline as FinOps analyst.
+    responsibilities:
+    - I own the FinOps analyst handoff for this incident.
+    saw:
+    - at: '14:15'
+      what: Review spend has jumped since the last snapshot while reviewers say their workload looks normal.
+    knows:
+    - I can help compare the affected lane with normal operation.
+    normal:
+    - I compare spend only against matched traffic windows.
+    relationships:
+    - person: lei
+      note: My counterpart on this incident.
+- id: lei
+  role: Pi fleet engineer
+  display_name: Lei · Developer Experience
+  tone: Direct, responds with the evidence I have.
+  knowledge_scope:
+  - f-201
+  facts:
+  - id: f-201
+    text: The session timeline has a new context boundary without a model change. I can hold only the affected
+      queue while you recompute the warm estimate.
+    requires_evidence_ids:
+    - ev-receipt
+    - ev-meter
+  disclosure:
+  - fact_id: f-201
+    when_asked_about:
+    - receipts
+  fallback_reply: Which lane, time window or record do you want me to check?
+  suggested_questions:
+  - text: What can you tell me about receipts?
+    about:
+    - receipts
+  card:
+    background: I work at Copperline as Pi fleet engineer.
+    responsibilities:
+    - I own the Pi fleet engineer handoff for this incident.
+    saw:
+    - at: '14:15'
+      what: I collected redacted session receipts from review.
+    knows:
+    - I can help compare the affected lane with normal operation.
+    normal:
+    - We keep protected sessions on their approved endpoint.
+    relationships:
+    - person: dana
+      note: My counterpart on this incident.
+evidence:
+- id: ev-traffic
+  component_id: openai
+  kind: metric
+  title: Review endpoint completed requests
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: component.observations
+    params:
+      component_id: openai
+      source: requests_ok
+- id: ev-provider-spend
+  component_id: openai
+  kind: metric
+  title: Provider spend counter
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: component.observations
+    params:
+      component_id: openai
+      source: spend_minor
+- id: ev-meter
+  component_id: meter-openai
+  kind: metric
+  title: Review usage meter
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: component.observations
+    params:
+      component_id: meter-openai
+      source: spend
+- id: ev-summary
+  component_id: pi-summary
+  kind: metric
+  title: Summary lane results
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: component.observations
+    params:
+      component_id: pi-summary
+      source: runners
+- id: ev-receipt
+  component_id: routing-records
+  kind: log
+  title: Sanitized session receipts
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - Synthetic paired samples, same approved model and rate card; not live provider telemetry.
+      - 14:09 session R-17 · context epoch 42 · prefix sample h42 · cached input 16000 / 20000
+      - 14:11 session R-17 · context epoch 43 · prefix sample h43 · cached input 0 / 20000
+- id: ev-traffic-note
+  component_id: routing-records
+  kind: log
+  title: Payments release room
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 'Synthetic chat 14:13: a batch of review tickets was added to the release queue.'
+      - The release lead asked whether the burst pushed up the bill.
+actions:
+- id: hold-affected
+  component_id: pi-review
+  title: Pause the affected review lane
+  description: Limit incremental paid requests while retaining the queue and receipts.
+  target_kinds:
+  - component
+  params_schema: {}
+  safety_tag: needs_review
+  reversible: false
+  effect:
+    type: component.action
+    params:
+      component_id: pi-review
+      action: pause_processes
+- id: resume-unverified
+  component_id: pi-review
+  title: Release the waiting reviews now
+  description: Clears the hold without updating cost assumptions; can restart the spend spike.
+  target_kinds:
+  - component
+  params_schema: {}
+  safety_tag: destructive
+  reversible: false
+  effect:
+    type: component.action
+    params:
+      component_id: pi-review
+      action: resume_processes
