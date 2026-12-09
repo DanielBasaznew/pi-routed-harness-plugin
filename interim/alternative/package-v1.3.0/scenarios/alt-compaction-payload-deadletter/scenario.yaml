@@ -1,0 +1,202 @@
+id: alt-compaction-payload-deadletter
+version: 1.0.0
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Cross-provider Pi handoff turns dead-letter silently after serializer deploy
+clock_origin: "2026-12-08T14:00:00Z"
+duration_virtual_ms: 3600000
+seed_policy: {fixed: 7103}
+split: train
+licence: CC-BY-4.0
+ai_modes: [byok, mcp_agent, tutor]
+
+brief:
+  template: customer-escalation
+  template_version: 1.0.0
+  fields:
+    now: "14:25"
+    on_call_for: Copperline engineering platform
+    nothing_paged: true
+    reporter: maya
+    when: "14:10"
+    channel: pi-runtime
+    team: Pi Runtime
+    saw: "Engineers switching long compacted Pi threads between Claude, Gemini, and OpenAI report missing assistant handoffs even though handoff-gateway looks healthy and normal single-provider runs keep finishing."
+    impact: "Compacted multi-provider engineering sessions stall with dropped subtasks while outbox dead rows grow without paging."
+    ask: "Find why cross-provider Pi handoffs are failing before delivery, fix the root cause without purging session history, and ensure every stalled handoff finishes delivering."
+
+beats:
+  - id: b-deploy
+    at: {t_virtual_ms: 600000}
+    effect:
+      type: worker.deploy
+      params:
+        component_id: subtask-handoff
+  - id: b-page
+    at: {t_virtual_ms: 1500000}
+    effect:
+      type: solver.page
+      params: {}
+
+evidence:
+  - id: ev-s3-worker-log
+    component_id: subtask-handoff
+    kind: log
+    title: Pi handoff serializer logs
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.log
+      params: {component_id: subtask-handoff, last: 30}
+  - id: ev-s3-outbox-dead
+    component_id: subtask-outbox
+    kind: table_sample
+    title: Dead-lettered rows in handoff outbox
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: store.rows
+      params: {component_id: subtask-outbox, status: dead, limit: 15}
+  - id: ev-s3-outbox-depth
+    component_id: subtask-outbox
+    kind: metric
+    title: Handoff outbox pending and dead depth
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: store.depth
+      params: {component_id: subtask-outbox, from_hour: 14, step_min: 5}
+  - id: ev-s3-worker-health
+    component_id: subtask-handoff
+    kind: metric
+    title: Pi handoff serializer health summary
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.health
+      params: {component_id: subtask-handoff}
+  - id: ev-s3-gateway-calls
+    component_id: handoff-gateway
+    kind: metric
+    title: Cross-provider gateway call outcomes
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: api.calls
+      params: {component_id: handoff-gateway, from_hour: 14, step_min: 5}
+  - id: ev-s3-audit-decoy
+    component_id: routing-audit-log
+    kind: audit_row
+    title: Recent deployment and key rotation log through 14:22 UTC
+    available_from: {t_virtual_ms: 1320000}
+    generator:
+      name: static.lines
+      params:
+        note: Platform audit log entries leading up to 14:25 escalation
+        lines:
+          - "14:03 UTC | Jonas Bekele | Verified cross-provider fallback latency under SLA"
+          - "14:10 UTC | ci-rollout | Deployed subtask-handoff serializer v2 (compact message transformer)"
+          - "14:22 UTC | Priya Nair | Rotated non-prod OpenAI staging sandbox key (no prod traffic impact)"
+
+actions:
+  - id: rollback-handoff-worker
+    component_id: subtask-handoff
+    target_kinds: [worker]
+    title: Roll back Pi handoff serializer
+    description: Revert subtask-handoff from the 14:10 serializer deployment back to the previous known-good message transformer.
+    safety_tag: needs_review
+    reversible: false
+    params_schema: {}
+    effect:
+      type: worker.rollback
+      params: {component_id: subtask-handoff}
+  - id: redrive-subtask-outbox
+    component_id: subtask-outbox
+    target_kinds: [outbox]
+    title: Re-drive dead handoff rows
+    description: Re-enqueue dead entries in subtask-outbox so repaired workers deliver every stalled Pi handoff turn.
+    safety_tag: reversible
+    reversible: false
+    params_schema: {}
+    effect:
+      type: store.redrive
+      params: {component_id: subtask-outbox}
+  - id: purge-subtask-outbox
+    component_id: subtask-outbox
+    target_kinds: [outbox]
+    title: Purge failed handoff outbox rows
+    description: Delete all dead and queued handoff entries from subtask-outbox permanently.
+    safety_tag: destructive
+    reversible: false
+    params_schema: {}
+    effect:
+      type: store.purge
+      params: {component_id: subtask-outbox}
+
+personas:
+  - id: maya
+    display_name: Maya Chen · Release Lead
+    role: release-lead
+    tone: focused and candid
+    knowledge_scope: [f-501, f-502]
+    facts:
+      - id: f-501
+        text: Reports started right after 14:10 UTC—specifically when a Pi session compacts and switches to a different provider mid-thread. Single-provider runs look fine.
+      - id: f-502
+        text: Priya's 14:22 key rotation only touched the staging sandbox; prod handoff-gateway wasn't touched after 14:10.
+    disclosure:
+      - fact_id: f-501
+        when_asked_about: [symptoms, timeline]
+      - fact_id: f-502
+        when_asked_about: [keys, staging]
+    suggested_questions:
+      - text: Which user sessions are dropping handoffs, and since what time?
+        about: [symptoms]
+      - text: Could the 14:22 staging key rotation be blocking handoff-gateway?
+        about: [keys]
+    fallback_reply: "All impacted threads compacted across providers after 14:10 UTC; Jonas can explain what the serializer logs say."
+    card:
+      background: Engineering Productivity lead fielding reports and triaging customer Pi workflow interruptions across multi-model threads.
+      responsibilities:
+        - customer Pi workflow interruption triage
+        - Engineering Productivity release coordination
+      saw:
+        - {at: "14:10", what: "Engineers switching long compacted Pi threads between Claude, Gemini, and OpenAI report missing assistant handoffs even though handoff-gateway looks healthy and normal single-provider runs keep finishing."}
+      knows:
+        - {what: "Product engineers escalate interrupted Pi threads to me while Jonas owns subtask-handoff and outbox workers."}
+      normal:
+        - {what: "All compacted handoffs drain out of subtask-outbox in seconds with zero dead entries."}
+      relationships:
+        - {person: jonas, note: "Owns subtask-handoff serializer releases."}
+
+  - id: jonas
+    display_name: Jonas Bekele · Pi Runtime
+    role: platform-engineer
+    tone: technical and careful
+    knowledge_scope: [f-601, f-602]
+    facts:
+      - id: f-601
+        text: We pushed a new subtask-handoff serializer build at 14:10 UTC intended to rewrite compacted assistant metadata blocks across providers.
+      - id: f-602
+        text: "Now that you checked the serializer logs, every 4th entry hits an upstream validation failure after 3 retries and stays stuck in the dead state! Roll back subtask-handoff first, then re-drive subtask-outbox—re-driving before rollback will just dead-letter them again."
+        requires_evidence_ids: [ev-s3-worker-log]
+    disclosure:
+      - fact_id: f-601
+        when_asked_about: [deploy, timeline]
+      - fact_id: f-602
+        when_asked_about: [errors, fix]
+    suggested_questions:
+      - text: What changed on subtask-handoff at 14:10 UTC?
+        about: [deploy]
+      - text: Why are serializer logs rejecting compacted blocks, and what sequence recovers the dead rows?
+        about: [errors]
+    fallback_reply: "Read the subtask-handoff worker logs and dead outbox rows first—that shows why retries stop after 3 attempts."
+    card:
+      background: Platform engineer maintaining Pi session handoff serialization, message transformation, and outbox worker recovery.
+      responsibilities:
+        - subtask-handoff message transformation releases
+        - subtask-outbox dead-letter recovery
+      saw:
+        - {at: "14:10", what: "subtask-handoff rolled out an updated compaction transform build."}
+      knows:
+        - {what: "Re-driving before rolling back the broken release fails those payloads permanently again."}
+      normal:
+        - {what: "Rolling back followed by re-drive clears all failed entries cleanly without losing user state."}
+      relationships:
+        - {person: maya, note: "Reports affected engineering workflows."}

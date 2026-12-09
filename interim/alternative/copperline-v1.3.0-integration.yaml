@@ -1,0 +1,788 @@
+id: software/basaznewdaniel-copperline
+version: 1.3.0
+domain: software
+title: Copperline engineering agent platform
+components:
+- id: pi-review
+  layout:
+    col: 0
+    row: 0
+  props:
+    cached_share_bp: 8000
+    floor_share_bp: 10000
+    input_tokens: 20000
+    output_tokens: 500
+    processes: 2
+    retry_copies: 0
+    tasks_per_min: 3
+  title: "Pi review and planning sessions \xB7 Engineering"
+  use: software/task-runner@1.0.0
+- id: router-review
+  layout:
+    col: 1
+    row: 0
+  props:
+    api_key: copperline-review-sim
+    budget_scope: shared
+    default_tier: 1
+    economy_model: gemini-3.1-flash-lite
+    fallback_respects_floor: true
+    floor_paths:
+    - review
+    - plan
+    floor_tier: 3
+    max_fallbacks: 0
+    plan_rpm: 12
+    policy_field: floor
+    premium_model: gpt-5.4
+    processes: 2
+  title: "Pi routing plugin \xB7 Review policy enforcement"
+  use: software/model-router@1.0.0
+- id: openai
+  layout:
+    col: 2
+    row: 0
+  props:
+    api_version: v1
+    base_latency_ms: 600
+    cached_price_bp: 1000
+    ms_per_output_token: 12
+    output_price_multiple: 6
+    premium_model: gpt-5.4
+    premium_price: 250
+    rpm_per_key: 12
+    tpm_per_key: 400000
+  title: "OpenAI \xB7 GPT-5.4 coding and review"
+  use: software/llm-provider@1.0.0
+- id: meter-openai
+  layout:
+    col: 3
+    row: 0
+  props:
+    cached_field: cached_tokens
+    cached_price_bp: 1000
+    daily_budget_minor: 100000
+    output_price_multiple: 6
+  title: "OpenAI spend dashboard \xB7 FinOps"
+  use: software/usage-meter@1.0.0
+- id: pi-summary
+  layout:
+    col: 0
+    row: 1
+  props:
+    cached_share_bp: 5000
+    floor_share_bp: 0
+    input_tokens: 6000
+    output_tokens: 350
+    processes: 2
+    retry_copies: 0
+    tasks_per_min: 4
+  title: "Pi fresh-context summary jobs \xB7 Engineering"
+  use: software/task-runner@1.0.0
+- id: router-summary
+  layout:
+    col: 1
+    row: 1
+  props:
+    api_key: copperline-summary-sim
+    budget_scope: shared
+    default_tier: 1
+    economy_model: gemini-3.1-flash-lite
+    fallback_respects_floor: true
+    floor_paths:
+    - review
+    - plan
+    floor_tier: 3
+    max_fallbacks: 0
+    plan_rpm: 12
+    policy_field: floor
+    premium_model: gpt-5.4
+    processes: 2
+  title: "Pi routing plugin \xB7 Summary policy enforcement"
+  use: software/model-router@1.0.0
+- id: google
+  layout:
+    col: 2
+    row: 1
+  props:
+    api_version: v1
+    base_latency_ms: 300
+    cached_price_bp: 1000
+    economy_model: gemini-3.1-flash-lite
+    economy_price: 25
+    ms_per_output_token: 8
+    output_price_multiple: 6
+    rpm_per_key: 12
+    tpm_per_key: 120000
+  title: "Google Gemini \xB7 Flash-Lite summaries"
+  use: software/llm-provider@1.0.0
+- id: meter-gemini
+  layout:
+    col: 3
+    row: 1
+  props:
+    cached_field: cached_tokens
+    cached_price_bp: 1000
+    daily_budget_minor: 15000
+    output_price_multiple: 6
+  title: "Gemini spend dashboard \xB7 FinOps"
+  use: software/usage-meter@1.0.0
+- id: routing-policy
+  layout:
+    col: 0
+    row: 2
+  props:
+    card:
+      owner: AI Platform (policy), AppSec (sensitive scope)
+      purpose: Operational source for routing eligibility, safety floors and engineer
+        controls.
+    docs:
+    - id: kb-copperline-platform
+      kind: note
+      lines:
+      - Copperline is a Toronto payments company with 220 engineers. Payments and
+        Identity engineers use Pi to investigate test failures, review changes and
+        summarize work.
+      - Developer Experience owns the Pi rollout and engineer controls. AI Platform
+        owns the routing extension and provider adapters. AppSec approves protected
+        paths.
+      - FinOps owns usage reconciliation and the spend dashboards. Release Engineering
+        owns CI and staged extension releases. Providers own inference endpoints and
+        provider-side caches.
+      - The existing fleet pins a strong model. The healthy pilot allows a separate
+        low-risk summary lane without sending payment or identity changes to it.
+      owner: Developer Experience
+      title: Copperline engineering platform and ownership
+    - id: kb-routing-policy
+      kind: policy
+      lines:
+      - Allow GPT-5.4 for sensitive payments and authentication work. Allow Gemini
+        3.1 Flash-Lite for low-risk summaries only.
+      - Enforce the policy after either engine's advice. Identify protected scope
+        from trusted task metadata. Unknown scope stays on the strong model.
+      - The pilot design uses a USD 2 task ceiling and a 30-second next-call latency
+        target. Account for classifier and child calls in the ceiling.
+      - For a low-risk task, repeated failing tests or repeated edits to the same
+        region can trigger step-up. Step down at a clean boundary after two consecutive
+        successful progress checks when projected savings cover the switch.
+      - Do not change an in-flight request or weaken a sensitive route. If neither
+        allowed choice meets the constraints, stop and explain.
+      - The simulation exercises review and plan paths as proxies for protected work
+        and summarizes separately. Task ceilings, latency targets and stepping rules
+        are design documentation.
+      owner: AI Platform
+      title: Copperline routing policy 1.0.0
+    team: ai-platform
+  title: "Versioned routing policy \xB7 AI Platform and AppSec"
+  use: builtin/knowledge_base@1
+- id: decision-engines
+  layout:
+    col: 1
+    row: 2
+  props:
+    card:
+      owner: AI Platform
+      purpose: Interface and operating notes for two alternative advisory engines.
+    docs:
+    - id: kb-rules-engine
+      kind: decision
+      lines:
+      - A non-LLM rules engine reads scope, test failures, edit repetition, progress
+        and cache estimates. It returns a suggested model, effort, confidence and
+        reason.
+      owner: AI Platform
+      title: Rule-based engine
+    - id: kb-hosted-engine
+      kind: decision
+      lines:
+      - An alternative hosted classifier reads a bounded feature summary and returns
+        the same suggestion shape. Malformed answers or timeouts revert to rules under
+        the same policy.
+      - The classifier can advise. The plugin enforces the allowlist, cost and latency
+        rules, and safety floor.
+      - The simulation exercises the router's published tier and quota logic. It does
+        not run either decision engine or send prompts.
+      owner: AI Platform
+      title: Hosted advisory engine
+    team: ai-platform
+  title: "Rules and hosted decision engines \xB7 AI Platform"
+  use: builtin/knowledge_base@1
+- id: routing-records
+  layout:
+    col: 2
+    row: 2
+  props:
+    card:
+      owner: Developer Experience (engineer UX), AI Platform (trace schema)
+      purpose: Shows where on-call staff would find route decisions, receipts and
+        CI artifacts.
+    docs:
+    - id: kb-route-runbook
+      kind: runbook
+      lines:
+      - In the planned plugin, /route explains recent choices, effective model and
+        effort, winning rule and stay versus switch estimates. /route off returns
+        Pi to the pinned strong model.
+      - One JSONL decision links task, session, call and provider attempt IDs with
+        engine advice, policy version and rule, cache epoch, cost estimates, actual
+        usage and outcome.
+      - The end-of-task receipt reports model mix, spend and cache hit rate alongside
+        a labeled pinned-model estimate.
+      - Compare the simulator router and runner observations with provider status
+        and FinOps spend. Their records are not Pi JSONL receipts.
+      owner: Developer Experience
+      title: Route command, receipts and decision records
+    - id: kb-ci-evidence
+      kind: runbook
+      lines:
+      - Normal CI checks the extension build, policy fixtures and floor regressions.
+        The candidate rollout is staged after checks pass.
+      - Evaluation uses a clean Harbor workload with verifier results, Pi JSON output
+        and decision traces joined by task and run ID.
+      - During an incident compare the router policy readout, deployment time, test
+        results and provider attempt usage before blaming a rollout.
+      owner: Release Engineering
+      title: CI and evaluation artifacts
+    - id: kb-provider-accounting
+      kind: note
+      lines:
+      - Candidate public text rates per million tokens in USD (2026-12-08). OpenAI
+        GPT-5.4 input 2.50, cached input 0.25, output 15.00. Google Gemini 3.1 Flash-Lite
+        input 0.25, cached input 0.025, output 1.50.
+      - OpenAI reuse depends on matching an eligible prefix on the selected model
+        and endpoint. Gemini implicit cache hits are opportunistic; explicit cache
+        storage is separately priced when used.
+      - Price the next request at both endpoints. A 60000-token OpenAI cache read
+        and a cold Gemini input of the same length each cost USD 0.015 before output
+        at these rates.
+      - The simulator discounts the runner's cached token count. A real Pi switch
+        or compaction can change prefix identity and cannot assume reuse at another
+        provider.
+      owner: FinOps
+      title: Provider usage and prompt caches
+    team: developer-experience
+  title: "Pi route explanations and trace runbook \xB7 Developer Experience"
+  use: builtin/knowledge_base@1
+- id: ci-rollout
+  layout:
+    col: 3
+    row: 2
+  props:
+    auto_rollback: true
+    deploy_every_min: 60
+    replicas: 4
+    requests_per_min: 120
+    spare_capacity: 1
+    step_every_min: 2
+  title: "Routing plugin canary rollout \xB7 Release Engineering"
+  use: software/deploy-controller@1.0.0
+- id: routing-audit-log
+  layout:
+    col: 4
+    row: 2
+  props:
+    card:
+      owner: AI Platform
+      purpose: Review recorded simulator operations during a routing incident alongside
+        provider and routing evidence.
+    normal_views:
+    - generator: audit.log
+      id: recent-operations
+      title: Recent recorded operations
+    team: ai-platform
+  title: "Routing operations audit log \xB7 AI Platform"
+  use: builtin/audit_log@1
+- id: review-policy-contract
+  layout:
+    col: 0
+    row: 3
+  props:
+    card:
+      owner: AI Platform
+      purpose: Publishes the versioned routing policy contract read by protected review
+        dispatch.
+    ports:
+    - direction: out
+      id: out
+    team: ai-platform
+  title: "Protected review policy contract \xB7 AI Platform"
+  use: builtin/service@1
+- id: review-queue
+  layout:
+    col: 1
+    row: 3
+  props:
+    card:
+      owner: Engineering
+      purpose: Holds queued protected review tasks awaiting policy-checked dispatch.
+    first_id: 1000
+    max_attempts: 3
+    ports:
+    - direction: in
+      id: in
+    - direction: out
+      id: out
+    rate_per_min: 3
+    retry_after_min: 1
+    team: engineering
+  title: "Protected review dispatch queue \xB7 Engineering"
+  use: builtin/queue@1
+- id: review-dispatch
+  layout:
+    col: 2
+    row: 3
+  props:
+    batch_per_min: 20
+    card:
+      owner: AI Platform
+      purpose: Reads the published policy contract and dispatches protected review
+        tasks to the review endpoint.
+    normal_views:
+    - id: dispatch-health
+      title: Protected review dispatcher health
+      generator: worker.health
+      params: {}
+    - id: dispatch-log
+      title: Protected review dispatcher log
+      generator: worker.log
+      params:
+        last: 15
+    ports:
+    - direction: in
+      id: in
+    - direction: out
+      id: out
+    source: review-queue
+    target: review-gateway
+    team: ai-platform
+  title: "Protected review dispatcher \xB7 AI Platform"
+  use: builtin/worker@1
+- id: review-gateway
+  layout:
+    col: 3
+    row: 3
+  props:
+    card:
+      owner: AI Platform
+      purpose: Receives policy-verified protected review requests.
+    key_version: 1
+    ports:
+    - direction: in
+      id: in
+    team: ai-platform
+    normal_views:
+    - id: review-gw-calls
+      title: Protected review gateway calls
+      generator: api.calls
+      params:
+        from_hour: 13
+        step_min: 10
+    - id: review-gw-fields
+      title: Protected review decoded fields
+      generator: api.field_values
+      params:
+        from_hour: 13
+        step_min: 10
+  title: "Protected review endpoint \xB7 AI Platform"
+  use: builtin/external_api@1
+- id: summary-queue
+  use: builtin/queue@1
+  title: Summary routing queue
+  layout:
+    row: 4
+    col: 0
+  props:
+    team: routing-platform
+    rate_per_min: 6
+    retry_after_min: 1
+    max_attempts: 4
+    backoff: fixed
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: Routing Platform
+      purpose: Queues fast-path summarization and classification tasks destined for
+        Gemini Flash.
+      quirks:
+      - Bursts slightly during PR batch triage windows.
+    normal_views:
+    - id: nv-summary-depth
+      title: Summary queue depth
+      generator: store.depth
+      params:
+        from_hour: 13
+        step_min: 10
+- id: summary-dispatch
+  use: builtin/worker@1
+  title: Summary route dispatcher
+  layout:
+    row: 4
+    col: 1
+  props:
+    team: routing-platform
+    source: summary-queue
+    target: gemini-gateway
+    batch_per_min: 20
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: Routing Platform
+      purpose: Multi-replica dispatcher forwarding fast-tier Pi tasks to the Gemini
+        gateway under quota control.
+      quirks:
+      - Multiple replicas share one workspace API key; limiter scope determines whether
+        RPM caps aggregate safely.
+    normal_views:
+    - id: nv-summary-health
+      title: Summary dispatch health
+      generator: worker.health
+      params: {}
+    - id: nv-summary-tput
+      title: Summary dispatch throughput
+      generator: worker.throughput
+      params:
+        from_hour: 13
+        step_min: 10
+- id: gemini-gateway
+  use: builtin/external_api@1
+  title: Gemini quota gateway
+  layout:
+    row: 4
+    col: 2
+  props:
+    team: model-ops
+    key_version: 1
+    ports:
+    - id: in
+      direction: in
+    card:
+      owner: Model Ops
+      purpose: Upstream Google Gemini REST endpoint enforcing workspace API-key RPM
+        limits.
+      quirks:
+      - Returns HTTP 429 rate-limit responses when aggregate workspace callers exceed
+        key quota.
+    normal_views:
+    - id: nv-gemini-calls
+      title: Gemini gateway calls
+      generator: api.calls
+      params:
+        from_hour: 13
+        step_min: 10
+    - id: nv-gemini-limits
+      title: Gemini quota limits
+      generator: api.limits
+      params: {}
+- id: subtask-outbox
+  use: builtin/outbox@1
+  title: Pi compaction handoff outbox
+  layout:
+    row: 5
+    col: 0
+  props:
+    team: pi-runtime
+    rate_per_min: 6
+    retry_after_min: 1
+    max_attempts: 3
+    backoff: linear
+    first_id: 2000
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: Pi Runtime
+      purpose: Transactional outbox holding Pi session-handoff and post-compaction
+        turns before upstream delivery.
+      quirks:
+      - Retries rejected payloads up to max_attempts before marking entries dead in
+        place.
+    normal_views:
+    - id: nv-outbox-depth
+      title: Handoff outbox depth
+      generator: store.depth
+      params:
+        from_hour: 13
+        step_min: 10
+- id: subtask-handoff
+  use: builtin/worker@1
+  title: Pi handoff serializer
+  layout:
+    row: 5
+    col: 1
+  props:
+    team: pi-runtime
+    source: subtask-outbox
+    target: handoff-gateway
+    batch_per_min: 20
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: Pi Runtime
+      purpose: Transforms and serializes compacted Pi conversation messages for cross-provider
+        turns.
+      quirks:
+      - Release rollbacks restore the previous message-transform serializer cleanly.
+    normal_views:
+    - id: nv-handoff-health
+      title: Handoff serializer health
+      generator: worker.health
+      params: {}
+    - id: nv-handoff-log
+      title: Handoff serializer log
+      generator: worker.log
+      params:
+        last: 15
+- id: handoff-gateway
+  use: builtin/external_api@1
+  title: Cross-provider turn gateway
+  layout:
+    row: 5
+    col: 2
+  props:
+    team: model-ops
+    key_version: 1
+    ports:
+    - id: in
+      direction: in
+    card:
+      owner: Model Ops
+      purpose: Validates transformed Pi assistant blocks and accepts cross-provider
+        continuation calls.
+      quirks:
+      - Rejects malformed provider thinking signatures with permanent HTTP 400 validation
+        errors.
+    normal_views:
+    - id: nv-handoff-calls
+      title: Handoff gateway calls
+      generator: api.calls
+      params:
+        from_hour: 13
+        step_min: 10
+- id: usage-events
+  use: builtin/message_log@1
+  title: Route usage event stream
+  layout:
+    row: 6
+    col: 0
+  props:
+    team: finops
+    partitions: 4
+    rate_per_min: 10
+    retention_hours: 24
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: FinOps & Metering
+      purpose: Immutable event log of Pi /route completions (prompt, output, and cached-read
+        token counts).
+      quirks:
+      - Source of truth for reconciling provider invoices against FinOps spend tiles.
+    normal_views:
+    - id: nv-usage-offsets
+      title: Usage stream partition offsets
+      generator: topic.partition_offsets
+      params: {}
+- id: usage-lake
+  use: builtin/object_store@1
+  title: Usage hourly parquet sink
+  layout:
+    row: 6
+    col: 1
+  props:
+    team: finops
+    role: sink
+    source: usage-events
+    files: hourly_parquet
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: FinOps & Metering
+      purpose: Archives hourly Parquet batches of raw token-usage events from usage-events.
+    normal_views:
+    - id: nv-lake-lag
+      title: Usage sink lag
+      generator: sink.lag
+      params:
+        from_hour: 13
+        step_min: 10
+- id: usage-hourly
+  use: builtin/table@1
+  title: Usage hourly warehouse table
+  layout:
+    row: 6
+    col: 2
+  props:
+    team: finops
+    source: usage-lake
+    partitioned_by: hour
+    ports:
+    - id: in
+      direction: in
+    - id: out
+      direction: out
+    card:
+      owner: FinOps & Metering
+      purpose: Hourly aggregated warehouse table backing FinOps cost and token reconciliation.
+    normal_views:
+    - id: nv-usage-table-counts
+      title: Usage table hourly counts
+      generator: table.count_by_hour
+      params:
+        from_hour: 12
+        to_hour: 15
+- id: finops-spend-tile
+  use: builtin/dashboard@1
+  title: FinOps spend tile
+  layout:
+    row: 6
+    col: 3
+  props:
+    team: finops
+    source: usage-hourly
+    metric: usage_records
+    ratio_bp: 10000
+    ports:
+    - id: in
+      direction: in
+    card:
+      owner: FinOps & Metering
+      purpose: Executive cost & token-metering tile joining hourly usage records with
+        cached-token pricing maps.
+      quirks:
+      - Tile query updates take effect immediately on publish and can be reverted
+        cleanly.
+    normal_views:
+    - id: nv-finops-tile
+      title: FinOps spend tile query
+      generator: dashboard.tile_query
+      params: {}
+    - id: nv-finops-revs
+      title: FinOps tile revisions
+      generator: dashboard.revisions
+      params: {}
+- id: ops-stats
+  use: builtin/stats_board@1
+  title: Copperline telemetry board
+  layout:
+    row: 6
+    col: 4
+  props:
+    team: observability
+    sources:
+    - review-queue
+    - summary-queue
+    - subtask-outbox
+    - review-gateway
+    - gemini-gateway
+    - handoff-gateway
+    window_hours: 24
+    ports:
+    - id: in
+      direction: in
+    card:
+      owner: Platform Observability
+      purpose: Aggregate queue, outbox, and gateway throughput board for Copperline
+        on-call engineers.
+    normal_views:
+    - id: nv-ops-summary
+      title: Copperline platform summary
+      generator: stats.summary
+      params: {}
+connectors:
+- from: pi-review.tasks_out
+  id: review-task
+  kind: query
+  to: router-review.tasks_in
+- from: router-review.requests_out
+  id: openai-request
+  kind: query
+  to: openai.requests_in
+- from: openai.responses_out
+  id: openai-response
+  kind: query
+  to: router-review.responses_in
+- from: router-review.results_out
+  id: review-result
+  kind: query
+  to: pi-review.results_in
+- from: openai.usage_out
+  id: openai-usage
+  kind: stream
+  to: meter-openai.usage_in
+- from: pi-summary.tasks_out
+  id: summary-task
+  kind: query
+  to: router-summary.tasks_in
+- from: router-summary.requests_out
+  id: gemini-request
+  kind: query
+  to: google.requests_in
+- from: google.responses_out
+  id: gemini-response
+  kind: query
+  to: router-summary.responses_in
+- from: router-summary.results_out
+  id: summary-result
+  kind: query
+  to: pi-summary.results_in
+- from: google.usage_out
+  id: gemini-usage
+  kind: stream
+  to: meter-gemini.usage_in
+- from: review-policy-contract.out
+  id: policy-contract-stream
+  kind: stream
+  to: review-queue.in
+- from: review-queue.out
+  id: review-dispatch-pull
+  kind: query
+  to: review-dispatch.in
+- from: review-dispatch.out
+  id: review-dispatch-send
+  kind: query
+  to: review-gateway.in
+- id: c-sum-q-to-disp
+  from: summary-queue.out
+  to: summary-dispatch.in
+  kind: stream
+- id: c-sum-disp-to-gw
+  from: summary-dispatch.out
+  to: gemini-gateway.in
+  kind: query
+- id: c-outbox-to-handoff
+  from: subtask-outbox.out
+  to: subtask-handoff.in
+  kind: stream
+- id: c-handoff-to-gw
+  from: subtask-handoff.out
+  to: handoff-gateway.in
+  kind: query
+- id: c-usage-events-lake
+  from: usage-events.out
+  to: usage-lake.in
+  kind: stream
+- id: c-usage-lake-table
+  from: usage-lake.out
+  to: usage-hourly.in
+  kind: batch
+- id: c-usage-table-tile
+  from: usage-hourly.out
+  to: finops-spend-tile.in
+  kind: query

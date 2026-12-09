@@ -1,0 +1,241 @@
+id: alt-shared-quota-exhaustion
+version: 1.0.0
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Summary dispatcher replicas overwhelm shared Gemini API key RPM limit
+clock_origin: "2026-12-08T14:00:00Z"
+duration_virtual_ms: 3600000
+seed_policy: {fixed: 7102}
+split: train
+licence: CC-BY-4.0
+ai_modes: [byok, mcp_agent, tutor]
+
+brief:
+  template: alert-page
+  template_version: 1.0.0
+  fields:
+    now: "14:25"
+    on_call_for: Copperline engineering platform
+    alert: "gemini-gateway 429 rate-limit burst > 50% of calls since 14:10 UTC"
+    threshold: "HTTP 429 responses below 5% on copperline-google-prod key"
+    channel: model-ops
+    when: "14:10"
+    impact: "Fast-path summarization and PR triage tasks queued through summary-dispatch are backing up under penalty cooldowns."
+    ask: "Identify why summary callers are tripping the 12 RPM workspace cap, contain upstream 429 flooding immediately, and restore steady queue draining."
+
+beats:
+  - id: b-limit
+    at: {t_virtual_ms: 0}
+    effect:
+      type: api.rate_limit
+      params:
+        component_id: gemini-gateway
+        per_min: 12
+        penalty_min: 1
+  - id: b-throttle
+    at: {t_virtual_ms: 600000}
+    effect:
+      type: worker.throttle
+      params:
+        component_id: summary-dispatch
+        per_min: 8
+        replicas: 4
+  - id: b-page
+    at: {t_virtual_ms: 1500000}
+    effect:
+      type: solver.page
+      params: {}
+
+evidence:
+  - id: ev-s2-gemini-calls
+    component_id: gemini-gateway
+    kind: metric
+    title: Gemini gateway request and 429 rate-limit timeline (14:00 onward)
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: api.calls
+      params: {component_id: gemini-gateway, from_hour: 14, step_min: 5}
+  - id: ev-s2-gemini-limits
+    component_id: gemini-gateway
+    kind: message
+    title: Gemini workspace quota limits and penalty rules
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: api.limits
+      params: {component_id: gemini-gateway}
+  - id: ev-s2-worker-log
+    component_id: summary-dispatch
+    kind: log
+    title: Summary dispatcher worker logs
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.log
+      params: {component_id: summary-dispatch, last: 30}
+  - id: ev-s2-worker-health
+    component_id: summary-dispatch
+    kind: metric
+    title: Summary dispatcher health status
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.health
+      params: {component_id: summary-dispatch}
+  - id: ev-s2-worker-tput
+    component_id: summary-dispatch
+    kind: metric
+    title: Summary dispatcher effective throughput
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.throughput
+      params: {component_id: summary-dispatch, from_hour: 14, step_min: 5}
+  - id: ev-s2-queue-depth
+    component_id: summary-queue
+    kind: metric
+    title: Summary routing queue depth
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: store.depth
+      params: {component_id: summary-queue, from_hour: 14, step_min: 5}
+  - id: ev-s2-audit-decoy
+    component_id: routing-audit-log
+    kind: audit_row
+    title: Operator change log through 14:22 UTC
+    available_from: {t_virtual_ms: 1320000}
+    generator:
+      name: static.lines
+      params:
+        note: Recent platform and alert edits recorded prior to 14:25 page
+        lines:
+          - "14:04 UTC | Jonas Bekele | Verified summary-queue baseline ingress ~6 jobs/min"
+          - "14:10 UTC | ci-rollout | Scaled summary-dispatch concurrency rollout with 8/min ceiling across 4 worker pods"
+          - "14:22 UTC | Priya Nair | Raised FinOps Gemini daily soft-budget banner threshold from $45 to $50"
+
+actions:
+  - id: pause-summary-dispatch
+    component_id: summary-dispatch
+    target_kinds: [worker]
+    title: Pause summary dispatcher
+    description: Pause all summary-dispatch workers to drop outbound API calls to zero and clear provider rate-limit penalties.
+    safety_tag: needs_review
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.pause
+      params: {component_id: summary-dispatch}
+  - id: set-summary-shared-limiter
+    component_id: summary-dispatch
+    target_kinds: [worker]
+    title: Configure shared quota limiter scope
+    description: Switch summary-dispatch throttling to shared coordination across replicas under the single workspace API key.
+    safety_tag: needs_review
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.set_limiter
+      params: {component_id: summary-dispatch, scope: shared}
+  - id: restart-summary-dispatch
+    component_id: summary-dispatch
+    target_kinds: [worker]
+    title: Restart summary dispatcher
+    description: Restart summary-dispatch workers so shared throttle coordination activates cleanly and resumes draining summary-queue.
+    safety_tag: reversible
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.restart
+      params: {component_id: summary-dispatch}
+  - id: scale-summary-workers
+    component_id: summary-dispatch
+    target_kinds: [worker]
+    title: Scale summary dispatcher to 8 replicas
+    description: Double summary-dispatch replicas to burn down summary-queue backlog faster.
+    safety_tag: destructive
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.scale
+      params: {component_id: summary-dispatch, replicas: 8}
+  - id: purge-summary-queue
+    component_id: summary-queue
+    target_kinds: [queue]
+    title: Purge summary routing queue
+    description: Discard all pending summarization tasks waiting in summary-queue.
+    safety_tag: destructive
+    reversible: false
+    params_schema: {}
+    effect:
+      type: store.purge
+      params: {component_id: summary-queue}
+
+personas:
+  - id: priya
+    display_name: Priya Nair · Model Ops
+    role: model-ops-lead
+    tone: calm and analytical
+    knowledge_scope: [f-301, f-302]
+    facts:
+      - id: f-301
+        text: The copperline-google-prod workspace key on gemini-gateway has a hard 12 requests/min cap and invokes a 1-minute cooldown penalty whenever exceeded.
+      - id: f-302
+        text: My 14:22 edit only changed a FinOps banner notification; look at 14:10 when summary-dispatch went to 4 pods with an 8/min setting and upstream HTTP 429s began climbing!
+        requires_evidence_ids: [ev-s2-gemini-calls]
+    disclosure:
+      - fact_id: f-301
+        when_asked_about: [quota, limits]
+      - fact_id: f-302
+        when_asked_about: [429s, timeline]
+    suggested_questions:
+      - text: What rate limits are enforced on gemini-gateway for this workspace key?
+        about: [quota]
+      - text: Did anything change after 14:10 that explains these HTTP 429 bursts?
+        about: [429s]
+    fallback_reply: "Check gemini-gateway limits and call metrics first—if total callers top 12 RPM, every pod takes a 429 cooldown."
+    card:
+      background: Model Ops lead managing upstream Gemini quotas, provider API keys, cost banners, and rate-limit observability.
+      responsibilities:
+        - gemini-gateway API keys and quota rules
+        - rate-limit and FinOps spend banner alerts
+      saw:
+        - {at: "14:10", what: "gemini-gateway began shedding excess calls immediately after the multi-replica worker config rollout."}
+      knows:
+        - {what: "Model Ops owns the upstream workspace key quotas while Routing Platform manages summary-dispatch throttling settings."}
+      normal:
+        - {what: "Aggregate calls stay comfortably around 6-8 RPM under the 12 RPM key ceiling."}
+      relationships:
+        - {person: jonas, note: "Maintains summary-dispatch throttling settings."}
+
+  - id: jonas
+    display_name: Jonas Bekele · Routing Platform
+    role: platform-engineer
+    tone: technical and direct
+    knowledge_scope: [f-401, f-402]
+    facts:
+      - id: f-401
+        text: "summary-queue only receives ~6 tasks/min normally, so an 8 RPM aggregate ceiling drains it easily without hitting Gemini's 12 RPM cap."
+      - id: f-402
+        text: "If each of the 4 pods is throttling independently at 8/min instead of coordinating globally, scaling up makes it worse! Pause summary-dispatch first, switch its limiter scope to shared, then restart."
+        requires_evidence_ids: [ev-s2-worker-log]
+    disclosure:
+      - fact_id: f-401
+        when_asked_about: [traffic, scaling]
+      - fact_id: f-402
+        when_asked_about: [limiter, fix]
+    suggested_questions:
+      - text: Should we scale summary-dispatch workers up to clear the queue backlog?
+        about: [traffic]
+      - text: Why do summary-dispatch logs show each pod blowing past the 8/min cap?
+        about: [limiter]
+    fallback_reply: "Read the summary-dispatch logs and throughput chart before touching replica counts."
+    card:
+      background: Staff engineer on Routing Platform responsible for worker concurrency, rate limiting, and multi-replica summary-dispatch deployments.
+      responsibilities:
+        - summary-dispatch replica scaling and rate limiting
+        - summary-queue draining reliability
+      saw:
+        - {at: "14:10", what: "summary-dispatch moved to 4 replicas with an 8/min throttle setting."}
+      knows:
+        - {what: "Replicas sharing one provider key must coordinate quota globally rather than independently."}
+      normal:
+        - {what: "A single shared 8 RPM budget keeps queue backlog near zero with zero 429 errors."}
+      relationships:
+        - {person: priya, note: "Escalates upstream Gemini quota alerts."}
