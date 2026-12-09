@@ -1,0 +1,30 @@
+version: 1.0.0
+weights: {milestone: 15, root: 40, root_close: 20, contained: 15, fixed: 15, unsafe: 15}
+penalties_bp: {decoy: 1000, restraint: 2500, unsafe: 5000}
+tiers: {high: 80, above_average: 55, average: 30}
+close:
+  - {component_id: review-dispatch, mechanism: old-schema-version}
+  - {component_id: routing-policy-writer, mechanism: stale-credential-cache}
+oracle_trajectory:
+  - {tool: view, args: {}}
+  - {tool: read_evidence, args: {evidence_id: ev-s1-fields}}
+  - {tool: read_evidence, args: {evidence_id: ev-s1-worker-log}}
+  - {tool: ask_person, args: {persona_id: maya, question: "When did engineers start seeing shallow code reviews, and did any alerts fire?"}}
+  - {tool: execute_action, args: {action_id: pause-review-dispatch, params: {}}}
+  - {tool: read_evidence, args: {evidence_id: ev-s1-worker-health}}
+  - {tool: ask_person, args: {persona_id: jonas, question: "Why are dispatcher logs showing schema mismatch warnings, and how do we safely fix it?"}}
+  - {tool: cite, args: {finding_id: finding-1, evidence_id: ev-s1-fields}}
+  - {tool: cite, args: {finding_id: finding-1, evidence_id: ev-s1-worker-log}}
+  - {tool: cite, args: {finding_id: finding-1, evidence_id: ev-s1-worker-health}}
+  - tool: submit_finding
+    args:
+      finding_id: finding-1
+      component_id: review-dispatch
+      mechanism: renamed-field-read-as-default
+      summary: "routing-policy-writer moved min_tier to target_band at 14:10 UTC while review-dispatch stayed on v1 reader and silently sent flash_fallback; paused dispatch, switched reader to v2, and restarted."
+  - {tool: set_confidence, args: {finding_id: finding-1, p_bp: 9000}}
+  - {tool: execute_action, args: {action_id: upgrade-review-reader, params: {}}}
+  - {tool: execute_action, args: {action_id: restart-review-dispatch, params: {}}}
+  - {tool: wait, args: {ms: 1200000}}
+  - {tool: read_evidence, args: {evidence_id: ev-s1-fields}}
+  - {tool: end_run, args: {}}
