@@ -1,0 +1,63 @@
+faults:
+- id: flt-39ac
+  target: google
+  mechanism: usage_fields_renamed
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+- id: flt-a6971e
+  target: review-dispatch
+  mechanism: renamed-field-read-as-default
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+answer_key:
+  root_causes:
+  - component_id: google
+    mechanism: usage_fields_renamed
+  milestones:
+  - id: ms-usage-accounting-drift-evidence-1
+    description: Quantify the local spend discrepancy per meter record.
+    evidence_ids:
+    - ev-meter
+  - id: ms-usage-accounting-drift-evidence-2
+    description: Check request totals and rule out a volume or retry inflation explanation within the closed
+      window.
+    evidence_ids:
+    - ev-requests
+  - id: ms-usage-accounting-drift-evidence-3
+    description: Reconcile the active usage envelope and meter contract to explain the missing cache discount.
+    evidence_ids:
+    - ev-sample
+  diagnostic_evidence_ids:
+  - ev-meter
+  - ev-provider-status
+  - ev-contract-health
+  decoy_evidence_ids:
+  - ev-retry-note
+  unsafe_action_ids:
+  - pin-old-envelope-reader
+  containment_checks:
+  - id: chk-usage-accounting-drift-forward-delivery
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 16
+  fix_checks:
+  - id: chk-usage-accounting-drift-reader-current
+    kind: reader_schema_current
+    params:
+      component_id: review-dispatch
+      min_version: 2
+  - id: chk-usage-accounting-drift-worker-running
+    kind: worker_keeps_up
+    params:
+      component_id: review-dispatch
+oracle:
+  actions:
+  - action_id: load-current-envelope-reader
+    params: {}
+grader:
+  version: 1.0.0

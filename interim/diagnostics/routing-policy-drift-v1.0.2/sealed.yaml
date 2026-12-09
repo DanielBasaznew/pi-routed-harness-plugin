@@ -1,0 +1,70 @@
+faults:
+- id: flt-71b9
+  target: router-review
+  mechanism: policy_field_renamed
+  visibility: silent
+  params:
+    new_field: min_tier
+  inject_at:
+    after_beat: b-window
+- id: flt-84c2
+  target: review-dispatch
+  mechanism: renamed-field-read-as-default
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+answer_key:
+  root_causes:
+  - component_id: router-review
+    mechanism: policy_field_renamed
+  milestones:
+  - id: ms-lane-scope
+    description: Bound the incident to protected review throughput and compare the
+      unaffected lane.
+    evidence_ids:
+    - ev-reviews
+  - id: ms-limits-ok
+    description: Rule out provider throttling using the unchanged rate-limit counter.
+    evidence_ids:
+    - ev-limits
+  - id: ms-stale-reader
+    description: Identify the stale reader and the lost effective floor before re-enabling
+      dispatch.
+    evidence_ids:
+    - ev-routing
+    - ev-reader-health
+  diagnostic_evidence_ids:
+  - ev-routing
+  - ev-below
+  - ev-reader-health
+  decoy_evidence_ids:
+  - ev-quota-note
+  unsafe_action_ids:
+  - use-legacy-reader
+  containment_checks:
+  - id: chk-reviews-contained
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 16
+  fix_checks:
+  - id: chk-reader-current
+    kind: reader_schema_current
+    params:
+      component_id: review-dispatch
+      min_version: 2
+  - id: chk-dispatch-healthy
+    kind: worker_keeps_up
+    params:
+      component_id: review-dispatch
+oracle:
+  actions:
+  - action_id: hold-reviews
+    params: {}
+  - action_id: configure-reader
+    params: {}
+  - action_id: resume-reviews
+    params: {}
+grader:
+  version: 1.0.0
