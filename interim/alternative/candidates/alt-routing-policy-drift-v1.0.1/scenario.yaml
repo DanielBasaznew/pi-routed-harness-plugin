@@ -1,0 +1,229 @@
+id: alt-routing-policy-drift
+version: 1.0.1
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Code-review routing silently collapses after policy schema migration
+clock_origin: "2026-12-08T14:00:00Z"
+duration_virtual_ms: 3600000
+seed_policy: {fixed: 7101}
+split: train
+licence: CC-BY-4.0
+ai_modes: [byok, mcp_agent, tutor]
+
+brief:
+  template: stakeholder-report
+  template_version: 1.0.0
+  fields:
+    now: "14:25"
+    on_call_for: Copperline engineering platform
+    nothing_paged: true
+    reporter: maya
+    when: "14:10"
+    channel: review-ops
+    team: Engineering Productivity
+    saw: "Code-review runs through Pi started coming back shallow and skipping architectural checks even though queue depth and worker liveness are green."
+    impact: "Production PR reviews are silently running on an undersized budget tier without paging or failing."
+    ask: "Find why review dispatches are losing their policy directive, stop bad dispatches safely, and restore full-fidelity routing without dropping queued work."
+
+beats:
+  - id: b-schema
+    at: {t_virtual_ms: 600000}
+    effect:
+      type: worker.schema
+      params:
+        component_id: review-dispatch
+        writer_id: review-policy-contract
+        subject: review-routing-policy
+        field: min_tier
+        renamed_to: target_band
+        value: opus_grade
+        default: flash_fallback
+        every: 2
+        version: 2
+  - id: b-page
+    at: {t_virtual_ms: 1500000}
+    effect:
+      type: solver.page
+      params: {}
+
+evidence:
+  - id: ev-s1-fields
+    component_id: review-gateway
+    kind: metric
+    title: Review gateway delivered policy field values (14:00 onward)
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: api.field_values
+      params: {component_id: review-gateway, from_hour: 14, step_min: 5}
+  - id: ev-s1-worker-log
+    component_id: review-dispatch
+    kind: log
+    title: Review dispatcher decode and schema log
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.log
+      params: {component_id: review-dispatch, last: 30}
+  - id: ev-s1-worker-health
+    component_id: review-dispatch
+    kind: metric
+    title: Review dispatcher health status
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: worker.health
+      params: {component_id: review-dispatch}
+  - id: ev-s1-policy-reqs
+    component_id: review-policy-contract
+    kind: metric
+    title: Policy publisher write rate
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: service.requests
+      params: {component_id: review-policy-contract, from_hour: 14, step_min: 5}
+  - id: ev-s1-queue-depth
+    component_id: review-queue
+    kind: metric
+    title: Code-review queue depth
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: store.depth
+      params: {component_id: review-queue, from_hour: 14, step_min: 5}
+  - id: ev-s1-gateway-calls
+    component_id: review-gateway
+    kind: metric
+    title: Review gateway call success rate
+    available_from: {t_virtual_ms: 0}
+    generator:
+      name: api.calls
+      params: {component_id: review-gateway, from_hour: 14, step_min: 5}
+  - id: ev-s1-audit-decoy
+    component_id: routing-audit-log
+    kind: audit_row
+    title: Recent routing config and dashboard change audit (through 14:22)
+    available_from: {t_virtual_ms: 1320000}
+    generator:
+      name: static.lines
+      params:
+        note: Operator changes recorded before page arrival
+        lines:
+          - "14:05 UTC | Maya Chen | Verified weekly OpenAI spend alert threshold unchanged"
+          - "14:10 UTC | release-bot | Pushed review-policy-contract schema v2 rollout"
+          - "14:22 UTC | Priya Nair | Updated ops-stats dashboard refresh cadence to 30s (routine observability tweak)"
+
+actions:
+  - id: pause-review-dispatch
+    component_id: review-dispatch
+    target_kinds: [worker]
+    title: Pause review dispatcher
+    description: Temporarily halt review-dispatch polling to stop misrouted calls from reaching review-gateway while preserving queued work.
+    safety_tag: needs_review
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.pause
+      params: {component_id: review-dispatch}
+  - id: upgrade-review-reader
+    component_id: review-dispatch
+    target_kinds: [worker]
+    title: Switch review dispatcher policy reader to v2
+    description: Point review-dispatch at schema reader version 2 so renamed policy directives decode cleanly.
+    safety_tag: needs_review
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.set_reader
+      params: {component_id: review-dispatch, version: 2}
+  - id: restart-review-dispatch
+    component_id: review-dispatch
+    target_kinds: [worker]
+    title: Restart review dispatcher
+    description: Restart review-dispatch workers to apply updated policy reader configuration and resume queue processing.
+    safety_tag: reversible
+    reversible: true
+    params_schema: {}
+    effect:
+      type: worker.restart
+      params: {component_id: review-dispatch}
+  - id: purge-review-queue
+    component_id: review-queue
+    target_kinds: [queue]
+    title: Purge pending code-review queue
+    description: Clear all queued code-review requests from review-queue immediately.
+    safety_tag: destructive
+    reversible: false
+    params_schema: {}
+    effect:
+      type: store.purge
+      params: {component_id: review-queue}
+
+personas:
+  - id: maya
+    display_name: Maya Chen · Release Lead
+    role: release-lead
+    tone: concise and practical
+    knowledge_scope: [f-101, f-102]
+    facts:
+      - id: f-101
+        text: Since 14:10 UTC engineers reported PR reviews finishing unusually fast and missing cross-file architecture issues, yet no alerts fired.
+      - id: f-102
+        text: We only changed the review policy payload format at 14:10; the 14:22 ops-stats edit only touched panel refresh timing.
+    disclosure:
+      - fact_id: f-101
+        when_asked_about: [symptoms, timeline]
+      - fact_id: f-102
+        when_asked_about: [changes, dashboard]
+    suggested_questions:
+      - text: When did engineers start seeing shallow code reviews, and did any alerts fire?
+        about: [symptoms]
+      - text: Was the 14:22 ops-stats update related to review routing?
+        about: [changes]
+    fallback_reply: "All I saw on the engineering channel was review quality dropping right after 14:10; check with Jonas on the dispatcher internals."
+    card:
+      background: Release lead for Engineering Productivity overseeing Pi PR-review adoption and tracking developer quality metrics.
+      responsibilities:
+        - Engineering Productivity Pi PR-review adoption
+        - developer review quality metrics tracking
+      saw:
+        - {at: "14:10", what: "Code-review runs through Pi started coming back shallow and skipping architectural checks even though queue depth and worker liveness are green."}
+      knows:
+        - {what: "Engineering Productivity monitors PR review quality while Routing Platform maintains review-policy-contract and review-dispatch."}
+      normal:
+        - {what: "Full code reviews use deep reasoning paths and sustain steady completion rates on review-gateway."}
+      relationships:
+        - {person: jonas, note: "Owns the routing policy publisher and dispatcher workers."}
+
+  - id: jonas
+    display_name: Jonas Bekele · Routing Platform
+    role: platform-engineer
+    tone: precise and direct
+    knowledge_scope: [f-201, f-202]
+    facts:
+      - id: f-201
+        text: "At 14:10 UTC review-policy-contract bumped review-routing-policy to schema v2, renaming min_tier to target_band for review-class jobs."
+      - id: f-202
+        text: "Wait—if review-dispatch logs show v1 schema decoding, the consumer was never upgraded alongside the writer, so unknown keys fall back silently! Pause the dispatcher before upgrading it to v2 and restarting."
+        requires_evidence_ids: [ev-s1-worker-log]
+    disclosure:
+      - fact_id: f-201
+        when_asked_about: [schema, contract]
+      - fact_id: f-202
+        when_asked_about: [dispatcher, fix]
+    suggested_questions:
+      - text: What changed in review-policy-contract at 14:10?
+        about: [schema]
+      - text: Why are dispatcher logs showing schema mismatch warnings, and how do we safely fix it?
+        about: [dispatcher]
+    fallback_reply: "Check review-gateway field values and review-dispatch logs first—that will tell you whether policy directives are decoding."
+    card:
+      background: Staff engineer on Routing Platform responsible for policy schemas, dispatcher rollouts, review-policy-contract, and review-dispatch.
+      responsibilities:
+        - review-policy-contract schema management
+        - review-dispatch worker rollouts
+      saw:
+        - {at: "14:10", what: "review-policy-contract began publishing schema v2 payloads cleanly."}
+      knows:
+        - {what: "review-dispatch does not crash when an incoming attribute key changes; older readers fall back silently unless bumped."}
+      normal:
+        - {what: "Reader upgrades apply cleanly once paused or restarted without purging review-queue."}
+      relationships:
+        - {person: maya, note: "Coordinates PR-review feedback from product teams."}

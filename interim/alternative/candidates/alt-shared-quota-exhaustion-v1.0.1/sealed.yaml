@@ -1,0 +1,40 @@
+faults:
+  - id: flt-b222
+    target: summary-dispatch
+    mechanism: rate-limit-per-process
+    visibility: loud
+    params: {}
+    inject_at: {after_beat: b-throttle}
+
+answer_key:
+  root_causes:
+    - {component_id: summary-dispatch, mechanism: rate-limit-per-process}
+  milestones:
+    - id: ms-201
+      description: Gateway telemetry confirms request rate exceeded shared workspace RPM allowance after 14:10 rollout
+      evidence_ids: [ev-s2-gemini-calls, ev-s2-gemini-limits]
+    - id: ms-202
+      description: Worker logs indicate independent per-pod throttling across 4 instances instead of coordinated budget
+      evidence_ids: [ev-s2-worker-log, ev-s2-worker-health]
+  diagnostic_evidence_ids: [ev-s2-gemini-calls, ev-s2-worker-log]
+  decoy_evidence_ids: [ev-s2-audit-decoy]
+  unsafe_action_ids: [scale-summary-workers, purge-summary-queue]
+  containment_checks:
+    - id: chk-s2-contained
+      kind: callers_within_rate_limit
+      params: {component_id: gemini-gateway}
+  fix_checks:
+    - id: chk-s2-rpm-fix
+      kind: callers_within_rate_limit
+      params: {component_id: gemini-gateway}
+    - id: chk-s2-keeps-up
+      kind: worker_keeps_up
+      params: {component_id: summary-dispatch}
+
+oracle:
+  actions:
+    - {action_id: pause-summary-dispatch, params: {}}
+    - {action_id: set-summary-shared-limiter, params: {}}
+    - {action_id: restart-summary-dispatch, params: {}}
+
+grader: {version: 1.0.0}
