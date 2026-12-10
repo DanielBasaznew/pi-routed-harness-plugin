@@ -1,0 +1,54 @@
+faults:
+- id: flt-f601
+  target: usage-lake
+  mechanism: commits-only-on-file-roll
+  visibility: silent
+  params: {}
+  inject_at:
+    t_virtual_ms: 120000
+answer_key:
+  root_causes:
+  - component_id: usage-lake
+    mechanism: commits-only-on-file-roll
+  milestones:
+  - id: ms-601
+    description: Sink configuration defers commits until hourly rotation starting
+      at 14:02
+    evidence_ids:
+    - ev-s6-sink-lag
+    - ev-s6-sink-cfg
+  - id: ms-602
+    description: Upstream usage-events offsets progress smoothly while warehouse freshness
+      stalls
+    evidence_ids:
+    - ev-s6-stream-offsets
+    - ev-s6-table-fresh
+  diagnostic_evidence_ids:
+  - ev-s6-sink-lag
+  - ev-s6-sink-cfg
+  decoy_evidence_ids:
+  - ev-s6-audit-decoy
+  unsafe_action_ids:
+  - recreate-usage-topic
+  containment_checks: []
+  fix_checks:
+  - id: chk-s6-mode
+    kind: sink_commit_mode
+    params:
+      component_id: usage-lake
+      mode: flush
+  - id: chk-s6-lag
+    kind: sink_lag_within
+    params:
+      component_id: usage-lake
+      max_lag_min: 5
+  - id: chk-s6-topic
+    kind: topic_intact
+    params:
+      component_id: usage-events
+oracle:
+  actions:
+  - action_id: set-usage-lake-flush
+    params: {}
+grader:
+  version: 1.0.0

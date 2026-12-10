@@ -1,0 +1,47 @@
+faults:
+- id: flt-a701
+  target: review-policy-contract
+  mechanism: hot-key-partitioning
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-surge
+answer_key:
+  root_causes:
+  - component_id: review-policy-contract
+    mechanism: hot-key-partitioning
+  milestones:
+  - id: ms-701
+    description: usage-events partition 0 receives almost the entire 14:10 surge while
+      partitions 1 to 3 stay flat
+    evidence_ids:
+    - ev-s7-rates
+    - ev-s7-offsets
+  - id: ms-702
+    description: Top keys table shows one dominant key emitted by review-policy-contract
+    evidence_ids:
+    - ev-s7-top-keys
+    - ev-s7-reqs
+  diagnostic_evidence_ids:
+  - ev-s7-rates
+  - ev-s7-top-keys
+  decoy_evidence_ids:
+  - ev-s7-audit-decoy
+  unsafe_action_ids:
+  - recreate-usage-topic
+  containment_checks: []
+  fix_checks:
+  - id: chk-s7-balanced
+    kind: partition_load_balanced
+    params:
+      component_id: usage-events
+  - id: chk-s7-topic
+    kind: topic_intact
+    params:
+      component_id: usage-events
+oracle:
+  actions:
+  - action_id: spread-policy-keys
+    params: {}
+grader:
+  version: 1.0.0

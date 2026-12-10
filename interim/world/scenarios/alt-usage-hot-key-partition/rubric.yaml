@@ -1,0 +1,72 @@
+version: 1.0.0
+weights:
+  milestone: 20
+  root: 40
+  root_close: 20
+  contained: 0
+  fixed: 20
+  unsafe: 15
+penalties_bp:
+  decoy: 1000
+  restraint: 2500
+  unsafe: 5000
+tiers:
+  high: 80
+  above_average: 55
+  average: 30
+close:
+- component_id: usage-lake
+  mechanism: sink-lost-iam-role
+- component_id: usage-hourly
+  mechanism: wrong-day-backfill
+oracle_trajectory:
+- tool: view
+  args: {}
+- tool: read_evidence
+  args:
+    evidence_id: ev-s7-rates
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s7-rates
+- tool: read_evidence
+  args:
+    evidence_id: ev-s7-top-keys
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s7-top-keys
+- tool: read_evidence
+  args:
+    evidence_id: ev-s7-offsets
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s7-offsets
+- tool: read_evidence
+  args:
+    evidence_id: ev-s7-reqs
+- tool: submit_finding
+  args:
+    finding_id: finding-1
+    component_id: review-policy-contract
+    mechanism: hot-key-partitioning
+    summary: 'At 14:10 UTC review-policy-contract began emitting surge events with
+      a fixed key, overloading usage-events partition 0. Recovery: spread producer
+      partition keys without recreating usage-events.'
+- tool: set_confidence
+  args:
+    finding_id: finding-1
+    p_bp: 9000
+- tool: execute_action
+  args:
+    action_id: spread-policy-keys
+    params: {}
+- tool: wait
+  args:
+    ms: 1200000
+- tool: read_evidence
+  args:
+    evidence_id: ev-s7-rates
+- tool: end_run
+  args: {}
