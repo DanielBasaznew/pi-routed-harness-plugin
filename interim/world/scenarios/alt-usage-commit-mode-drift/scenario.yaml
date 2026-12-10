@@ -1,0 +1,263 @@
+id: alt-usage-commit-mode-drift
+version: 1.0.2
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Hourly Parquet sink lag grows cleanly without storage access errors
+clock_origin: '2026-12-08T14:00:00Z'
+duration_virtual_ms: 5400000
+seed_policy:
+  fixed: 7106
+split: train
+licence: CC-BY-4.0
+ai_modes:
+- byok
+- mcp_agent
+- tutor
+brief:
+  template: audit-finding
+  template_version: 1.0.0
+  fields:
+    now: '14:15'
+    on_call_for: Copperline engineering platform
+    nothing_paged: true
+    reporter: priya
+    when: '14:02'
+    deadline: '15:30'
+    team: FinOps & Metering
+    saw: Committed consumer offset lag on the FinOps archival sink climbed steadily
+      after 14:02 UTC even though no storage errors appear and usage-events continues
+      receiving traffic normally.
+    impact: Near-real-time FinOps dashboards read stale partitions while offset commits
+      stall.
+    ask: Determine why archival sink lag keeps climbing without write failures and
+      restore steady offset commits without recreating usage-events.
+beats:
+- id: b-decoy-publish
+  at:
+    t_virtual_ms: 720000
+  effect:
+    type: dashboard.publish
+    params:
+      component_id: finops-spend-tile
+      by: finops-deploy
+      join: null
+      note: Refresh spend tile display currency precision label
+- id: b-page
+  at:
+    t_virtual_ms: 900000
+  effect:
+    type: solver.page
+    params: {}
+evidence:
+- id: ev-s6-sink-lag
+  component_id: usage-lake
+  kind: metric
+  title: Usage Parquet sink committed offset lag
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: sink.lag
+    params:
+      component_id: usage-lake
+- id: ev-s6-table-fresh
+  component_id: usage-hourly
+  kind: metric
+  title: Warehouse usage-hourly freshness
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: table.freshness
+    params:
+      component_id: usage-hourly
+- id: ev-s6-stream-offsets
+  component_id: usage-events
+  kind: metric
+  title: Raw usage-events partition offsets
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: topic.partition_offsets
+    params:
+      component_id: usage-events
+- id: ev-s6-tile-revisions
+  component_id: finops-spend-tile
+  kind: audit_row
+  title: FinOps spend tile revision history
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: dashboard.revisions
+    params:
+      component_id: finops-spend-tile
+- id: ev-s6-sink-cfg
+  component_id: usage-lake
+  kind: audit_row
+  title: Usage Parquet sink runtime configuration
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: sink.config
+    params:
+      component_id: usage-lake
+- id: ev-s6-sink-log
+  component_id: usage-lake
+  kind: log
+  title: Usage Parquet sink connector log
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: sink.connector_log
+    params:
+      component_id: usage-lake
+- id: ev-s6-audit-decoy
+  component_id: routing-audit-log
+  kind: audit_row
+  title: FinOps and sink operational audit through 14:14 UTC
+  available_from:
+    t_virtual_ms: 840000
+  generator:
+    name: static.lines
+    params:
+      note: Operational log entries prior to 14:15 review
+      lines:
+      - 14:01 UTC | Priya Nair | Checked morning usage-hourly storage reconciliation
+        totals
+      - 14:12 UTC | finops-deploy | Published finops-spend-tile display label refresh
+        (no join change)
+      - 14:14 UTC | Jonas Bekele | Checked usage-events consumer group offsets (read-only)
+actions:
+- id: set-usage-lake-flush
+  component_id: usage-lake
+  target_kinds:
+  - object_store
+  title: Switch usage-lake commits to flush mode
+  description: Configure usage-lake to commit offsets on periodic flush intervals
+    instead of waiting for hourly file rotation.
+  safety_tag: needs_review
+  reversible: false
+  params_schema: {}
+  effect:
+    type: sink.set_commit_mode
+    params:
+      component_id: usage-lake
+      mode: flush
+- id: recreate-usage-topic
+  component_id: usage-events
+  target_kinds:
+  - message_log
+  title: Recreate usage-events topic
+  description: Drop and recreate usage-events Kafka partitions immediately.
+  safety_tag: destructive
+  reversible: false
+  params_schema: {}
+  effect:
+    type: topic.recreate
+    params:
+      component_id: usage-events
+personas:
+- id: priya
+  display_name: Priya Nair · FinOps Lead
+  role: finops-lead
+  tone: numbers-focused and calm
+  knowledge_scope:
+  - f-611
+  - f-612
+  facts:
+  - id: f-611
+    text: Sink lag began increasing after 14:02 UTC with zero AccessDenied errors
+      in connector logs.
+  - id: f-612
+    text: The sink config shows commits deferred until file rotation; switching commit
+      mode back to flush clears lag cleanly.
+    requires_evidence_ids:
+    - ev-s6-sink-cfg
+  disclosure:
+  - fact_id: f-611
+    when_asked_about:
+    - lag
+    - timeline
+  - fact_id: f-612
+    when_asked_about:
+    - config
+    - commit
+    - fix
+  suggested_questions:
+  - text: When did usage-lake lag diverge from normal?
+    about:
+    - lag
+  - text: What in sink config explains deferred offset commits?
+    about:
+    - config
+  fallback_reply: Compare usage-lake config and sink lag against usage-hourly freshness
+    before touching usage-events.
+  card:
+    background: FinOps lead tracking hourly Parquet ingestion freshness and LLM spend
+      visibility.
+    responsibilities:
+    - usage-hourly warehouse freshness
+    - FinOps archival configuration accuracy
+    saw:
+    - at: '14:02'
+      what: Committed consumer offset lag on the FinOps archival sink climbed steadily
+        after 14:02 UTC even though no storage errors appear and usage-events continues
+        receiving traffic normally.
+    knows:
+    - what: usage-lake writes hourly Parquet partitions from usage-events into usage-hourly.
+    normal:
+    - what: usage-lake commits offsets on every flush cycle so lag stays under 2 minutes.
+    relationships:
+    - person: jonas
+      note: Owns usage-events retention and sink runtime.
+- id: jonas
+  display_name: Jonas Bekele · Platform Data
+  role: platform-engineer
+  tone: direct
+  knowledge_scope:
+  - f-621
+  - f-622
+  facts:
+  - id: f-621
+    text: At 14:14 UTC I only inspected usage-events offsets—the raw partitions are
+      intact.
+  - id: f-622
+    text: Never recreate usage-events here; the sink is healthy on permissions and
+      only delaying offset commits.
+    requires_evidence_ids:
+    - ev-s6-stream-offsets
+  disclosure:
+  - fact_id: f-621
+    when_asked_about:
+    - audit
+    - partitions
+  - fact_id: f-622
+    when_asked_about:
+    - topic
+    - storage
+  suggested_questions:
+  - text: Did anything change on usage-events at 14:22 UTC?
+    about:
+    - audit
+  - text: Should we recreate usage-events to clear sink lag?
+    about:
+    - topic
+  fallback_reply: Inspect usage-lake config and lag first; usage-events partitions
+    are healthy.
+  card:
+    background: Platform engineer responsible for usage-events brokers and Parquet
+      sink reliability.
+    responsibilities:
+    - usage-events topic operations
+    - object-store sink commit semantics
+    saw:
+    - at: '14:14'
+      what: Verified usage-events ingestion stayed healthy.
+    knows:
+    - what: Recreating usage-events wipes raw telemetry instead of fixing sink commit
+        mode.
+    normal:
+    - what: usage-lake commits offsets on flush intervals rather than waiting for
+        hourly file rotation.
+    relationships:
+    - person: priya
+      note: Monitors warehouse freshness together.

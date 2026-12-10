@@ -1,0 +1,248 @@
+id: alt-usage-hot-key-partition
+version: 1.0.0
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Single routing-policy partition key skews usage-events ingestion across partitions
+clock_origin: '2026-12-08T14:00:00Z'
+duration_virtual_ms: 3600000
+seed_policy:
+  fixed: 7107
+split: train
+licence: CC-BY-4.0
+ai_modes:
+- byok
+- mcp_agent
+- tutor
+brief:
+  template: stakeholder-report
+  template_version: 1.0.0
+  fields:
+    now: '14:25'
+    on_call_for: Copperline engineering platform
+    nothing_paged: true
+    reporter: jonas
+    when: '14:10'
+    channel: finops-ops
+    team: Platform Data
+    saw: Partition 0 on usage-events spiked far ahead of partitions 1 through 3 starting
+      at 14:10 UTC right when review-policy-contract telemetry burst began.
+    impact: Partition 0 backs up under heavy burst traffic while partitions 1 through
+      3 sit nearly empty.
+    ask: Find why the 14:10 traffic burst concentrates onto a single usage-events
+      partition and rebalance ingestion without recreating the topic.
+beats:
+- id: b-surge
+  at:
+    t_virtual_ms: 600000
+  effect:
+    type: topic.surge
+    params:
+      component_id: usage-events
+      writer_id: review-policy-contract
+      key: team_routing_default
+      label: routed_usage
+      per_min: 120
+      partition: 0
+- id: b-page
+  at:
+    t_virtual_ms: 1500000
+  effect:
+    type: solver.page
+    params: {}
+evidence:
+- id: ev-s7-rates
+  component_id: usage-events
+  kind: metric
+  title: Per-partition ingestion rates on usage-events
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: topic.partition_rates
+    params:
+      component_id: usage-events
+- id: ev-s7-top-keys
+  component_id: usage-events
+  kind: table_sample
+  title: Top producer keys on usage-events
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: topic.top_keys
+    params:
+      component_id: usage-events
+- id: ev-s7-offsets
+  component_id: usage-events
+  kind: metric
+  title: Partition offsets on usage-events
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: topic.partition_offsets
+    params:
+      component_id: usage-events
+- id: ev-s7-reqs
+  component_id: review-policy-contract
+  kind: metric
+  title: review-policy-contract emit rate
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: service.requests
+    params:
+      component_id: review-policy-contract
+      from_hour: 14
+      step_min: 5
+- id: ev-s7-sink-lag
+  component_id: usage-lake
+  kind: metric
+  title: Parquet sink lag by partition
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: sink.lag
+    params:
+      component_id: usage-lake
+- id: ev-s7-audit-decoy
+  component_id: routing-audit-log
+  kind: audit_row
+  title: Stream and FinOps maintenance log through 14:22 UTC
+  available_from:
+    t_virtual_ms: 1320000
+  generator:
+    name: static.lines
+    params:
+      note: Audit records prior to 14:25 report
+      lines:
+      - 14:04 UTC | Priya Nair | Checked usage-hourly FinOps reconciliation totals
+      - 14:10 UTC | release-bot | Started review-policy-contract telemetry surge emit
+      - 14:22 UTC | Jonas Bekele | Verified usage-events retention=24h (read-only
+        audit)
+actions:
+- id: spread-policy-keys
+  component_id: review-policy-contract
+  target_kinds:
+  - service
+  title: Spread producer partition keys
+  description: Switch review-policy-contract telemetry partitioning from a constant
+    key to uniformly distributed keys across all usage-events partitions.
+  safety_tag: needs_review
+  reversible: false
+  params_schema: {}
+  effect:
+    type: producer.spread_keys
+    params:
+      component_id: review-policy-contract
+- id: recreate-usage-topic
+  component_id: usage-events
+  target_kinds:
+  - message_log
+  title: Recreate usage-events topic
+  description: Drop and recreate usage-events partitions immediately.
+  safety_tag: destructive
+  reversible: false
+  params_schema: {}
+  effect:
+    type: topic.recreate
+    params:
+      component_id: usage-events
+personas:
+- id: jonas
+  display_name: Jonas Bekele · Platform Data
+  role: platform-engineer
+  tone: direct and precise
+  knowledge_scope:
+  - f-711
+  - f-712
+  facts:
+  - id: f-711
+    text: At 14:10 UTC partition 0 began absorbing almost the entire burst while partitions
+      1 through 3 stayed flat.
+  - id: f-712
+    text: The top keys table shows review-policy-contract tagging every event with
+      a single partition key; spreading keys on the producer balances all 4 partitions.
+    requires_evidence_ids:
+    - ev-s7-top-keys
+  disclosure:
+  - fact_id: f-711
+    when_asked_about:
+    - skew
+    - partition
+    - timeline
+  - fact_id: f-712
+    when_asked_about:
+    - key
+    - producer
+    - fix
+  suggested_questions:
+  - text: Which partition is absorbing the 14:10 burst?
+    about:
+    - skew
+  - text: How do we rebalance review-policy-contract keys cleanly?
+    about:
+    - fix
+  fallback_reply: Compare topic partition rates and top keys on usage-events before
+    changing the topic.
+  card:
+    background: Platform engineer maintaining usage-events Kafka partitions and producer
+      partitioning.
+    responsibilities:
+    - usage-events partition load balance
+    - producer key distribution standards
+    saw:
+    - at: '14:10'
+      what: Partition 0 on usage-events spiked far ahead of partitions 1 through 3
+        starting at 14:10 UTC right when review-policy-contract telemetry burst began.
+    knows:
+    - what: review-policy-contract emits usage events onto usage-events.
+    normal:
+    - what: Event traffic spreads evenly across all 4 usage-events partitions.
+    relationships:
+    - person: priya
+      note: Tracks downstream FinOps sink lag.
+- id: priya
+  display_name: Priya Nair · FinOps Lead
+  role: finops-lead
+  tone: practical
+  knowledge_scope:
+  - f-721
+  - f-722
+  facts:
+  - id: f-721
+    text: Only partition 0 is showing lag into usage-lake; the rest of the sink tasks
+      keep up easily.
+  - id: f-722
+    text: Do not recreate usage-events—you would drop unarchived spend telemetry.
+  disclosure:
+  - fact_id: f-721
+    when_asked_about:
+    - sink
+    - lag
+  - fact_id: f-722
+    when_asked_about:
+    - topic
+    - recreate
+  suggested_questions:
+  - text: Are all sink tasks lagging equally?
+    about:
+    - lag
+  - text: Is it safe to recreate usage-events?
+    about:
+    - topic
+  fallback_reply: Check topic partition rates and top keys on usage-events; only partition
+    0 is overloaded.
+  card:
+    background: FinOps lead monitoring Parquet sink lag and token usage billing completeness.
+    responsibilities:
+    - usage-lake ingestion freshness
+    - LLM spend completeness
+    saw:
+    - at: '14:15'
+      what: Partition 0 sink lag rose while partitions 1 through 3 stayed near zero.
+    knows:
+    - what: Recreating usage-events loses buffered spend events.
+    normal:
+    - what: All 4 partitions stay balanced below threshold.
+    relationships:
+    - person: jonas
+      note: Owns Kafka partition health.

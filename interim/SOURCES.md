@@ -1,3 +1,17 @@
+# Grounding for the admitted Copperline 1.3.0 bundles
+
+| Exact admitted bundle | Grounding and limits |
+| --- | --- |
+| [Policy enforcement 1.0.4](world/scenarios/alt-routing-policy-drift/) | P1, the Week 1 handout and the public dispatch-contract KB explain the required floor. Repository inspection and existing probe/engine tests establish the temporary continuation switch, shadow advice and physical-model trace. The stale reader, defaulted tier and gateway receipt are simulated. |
+| [Usage accounting 1.0.4](world/scenarios/alt-usage-accounting-drift/) | U1, the public Gemini/Pi reconciliation KB and the usage fixture in the probe tests establish the provider fields, Pi normalization and trace shape. The SQL replay, rates and lost charge in the incident are synthetic. |
+| [Prompt-cache loss 1.0.2](world/scenarios/prompt-cache-loss/) | C1 and C2 are linked from the public compaction KB. The Pi 1.8.0 experiment observed context projection at a fixed model with zero provider calls. Prefix identifiers, cached-token loss, cost discrepancy and repaired estimate delivery are simulated. |
+| [Usage commit mode drift 1.0.2](world/scenarios/alt-usage-commit-mode-drift/) | The local Sim Hours authoring catalog and built-in sink interfaces ground the modeled commit mode, lag and repair. The stalled offsets and file-roll behavior in this incident are simulated. No firsthand connector incident or independent case-specific source is recorded. |
+| [Usage hot-key partition 1.0.0](world/scenarios/alt-usage-hot-key-partition/) | The local Sim Hours authoring catalog grounds the hot-key fault, partition observations and producer repair. The traffic burst and skew are simulated. No firsthand broker incident or independent case-specific source is recorded. |
+
+The first three stored bundles contain public `kb.doc` entries with web references. The assignment connection could not verify separate research-source registration or ingestion by the realism grader. The prior grade reported missing KB/web evidence. The project lists no configured baseline player, and the prior submission contains no player runs. The current Admission passes establish simulator checks, not external source intake or player behavior.
+
+The reference aliases and simulator measurements below predate this snapshot. The measurements describe the labeled earlier runs.
+
 # Copperline scenario sources
 
 | Alias | Scenario | Evidence and scope |

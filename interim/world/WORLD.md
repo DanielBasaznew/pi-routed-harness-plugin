@@ -1,3 +1,9 @@
+# Current submission world
+
+The active file is [world.yaml](world.yaml), Copperline **1.3.0** in the software domain, with 28 components. It matches the stored world pinned by all five bundles in the [current Admission record](../ADMISSION.md). The composed Pi, router, provider, meter and CI components model the platform. Built-in review, summary, handoff and FinOps lanes supply causal evidence and recovery actions for scenario checks. The project recognizes the FinOps tile, routing audit log and usage event stream for observability.
+
+The world notes below describe earlier versions.
+
 # Copperline engineering agent platform
 
 Copperline is a Toronto payments company with 220 engineers. Payments and Identity engineers review changes, debug tests and delegate bounded summaries through Pi. The existing fleet pins a strong model. This world depicts a healthy routing pilot before any incident. The two endpoints are candidates for the real plugin and no live provider requests were made to build this world.
