@@ -1,6 +1,9 @@
 {
-  "version": "0.2.0",
-  "models": [],
+  "version": "0.3.0",
+  "models": [
+    { "provider": "openai-codex", "id": "gpt-6.2-sol", "tier": "frontier" },
+    { "provider": "google", "id": "gemini-3.5-flash-lite", "tier": "economy" }
+  ],
   "minimumTier": "economy",
   "sensitive": {
     "pathPrefixes": ["payments", "auth"],
@@ -10,5 +13,6 @@
   "allowModelSwitches": true,
   "taskCostCeilingUsd": null,
   "latencyTargetMs": null,
-  "rateCards": []
+  "rateCards": [],
+  "latencyBaselines": []
 }

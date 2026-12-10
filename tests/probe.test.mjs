@@ -63,6 +63,9 @@ test("the extension registers the probe and records completed assistant calls", 
     });
   }
   assert.equal(probe.route({ ...user, thinkingLevel: "low" }, ctx).model, modelA);
+  handlers.get("before_provider_request")({ payload: { test: "never written into the trace" } });
+  handlers.get("after_provider_response")({ status: 503, headers: { secret: "never logged" } });
+  handlers.get("after_provider_response")({ status: 200, headers: {} });
   complete(modelA, "toolUse");
   assert.equal(probe.route({ ...followUp, thinkingLevel: "low" }, ctx).model, modelB);
   complete(modelB, "stop");
@@ -82,6 +85,22 @@ test("the extension registers the probe and records completed assistant calls", 
   assert.equal(second.latencyMs, 42);
   assert.equal(first.runId, second.runId);
   assert.notEqual(first.requestId, second.requestId);
+  assert.equal(first.attempts.responseCount, 2);
+  assert.equal(first.attempts.unverifiedResponse, true);
+  assert.ok(first.attempts.payloadBytes > 0);
+  assert.equal(first.budgetAfter.pendingCalls, 0);
+  assert.equal(first.budgetAfter.unknownCalls, 1);
+  assert.ok(!readFileSync(trace, "utf8").includes("never"));
+  const baseline = second.budgetAfter.tokens.input;
+  handlers.get("session_before_compact")();
+  assert.equal(probe.route({ ...followUp, reason: "direct", thinkingLevel: "low" }, ctx).model, modelA);
+  handlers.get("session_compact")({ compactionEntry: { usage: { ...usage, cost: { total: 0.01, totalFromProvider: true } } } });
+  const records = readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse);
+  const [direct, summary] = records.slice(-2);
+  assert.equal(direct.accountingRequestId, summary.requestId);
+  assert.equal(summary.budgetAfter.tokens.input, baseline + usage.input);
+  assert.equal(summary.budgetAfter.providerReportedUsd, 0.01);
+  assert.equal(summary.budgetAfter.pendingCalls, 0);
   assert.throws(() => probe.route(user, {
     modelRegistry: { ...ctx.modelRegistry, hasConfiguredAuth: () => false },
   }), /missing provider authentication/);
