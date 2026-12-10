@@ -29,7 +29,10 @@ const response = (value = message) => ({ result: async () => value });
 function execute(overrides = {}) {
   return runBoundedChild({ spec, approved: { model: frontier, thinkingLevel: "medium" }, physical: model,
     budget: new TaskBudget(), ceilingUsd: 0.1, upperBoundUsd: 0.06, rates, subtaskId: "child",
-    stream: () => response(), ...overrides });
+    stream: (_model, _context, options) => {
+      options.onResponse({ status: 200, headers: {} });
+      return response();
+    }, ...overrides });
 }
 
 test("the fresh child context has one user message, explicit snapshots and no tools or inherited context", () => {
@@ -72,8 +75,11 @@ test("Pi registry and stream fixture verify one fresh call and exact parent reco
       assert.deepEqual(context.tools, []);
       assert.equal(context.messages.length, 1);
       assert.equal(options.toolChoice, "none");
+      assert.equal(options.maxRetries, 0);
+      assert.equal(options.transport, "sse");
       assert.equal(options.reasoning, "medium");
       assert.equal(options.maxTokens, 128);
+      options.onResponse({ status: 200, headers: {} });
       const stream = createAssistantMessageEventStream();
       stream.push({ type: "done", reason: "stop", message });
       stream.end();
@@ -94,7 +100,10 @@ test("Pi registry and stream fixture verify one fresh call and exact parent reco
 test("concurrent children cannot double-spend or reuse a reservation ID", async () => {
   const budget = new TaskBudget();
   let complete;
-  const running = execute({ budget, stream: () => ({ result: () => new Promise((resolve) => { complete = resolve; }) }) });
+  const running = execute({ budget, stream: (_model, _context, options) => {
+    options.onResponse({ status: 200, headers: {} });
+    return { result: () => new Promise((resolve) => { complete = resolve; }) };
+  } });
   assert.equal(budget.snapshot(0.1).reservedUsd, 0.06);
   const blocked = await execute({ budget, subtaskId: "second", stream: () => assert.fail("must not dispatch") });
   assert.equal(blocked.status, "budget_blocked");
@@ -127,11 +136,26 @@ test("invalid output, tool requests, missing usage and model substitution fail c
     [{ usage: { ...usage, output: 129, totalTokens: 229 } }, "output_limit_exceeded"],
     [{ model: "unapproved" }, "model_mismatch"],
   ]) {
-    const result = await execute({ stream: () => response({ ...message, ...mutation }) });
+    const result = await execute({ stream: (_model, _context, options) => {
+      options.onResponse({ status: 200, headers: {} });
+      return response({ ...message, ...mutation });
+    } });
     assert.equal(result.status, status);
     assert.equal(result.text, null);
     assert.equal(result.budgetAfter.reservedUsd, 0);
   }
+});
+
+test("child transport attempt evidence keeps successful-looking retry usage incomplete", async () => {
+  const child = await execute({ stream: (_model, _context, options) => {
+    options.onResponse({ status: 429, headers: {} });
+    options.onResponse({ status: 200, headers: {} });
+    return response();
+  } });
+  assert.equal(child.status, "usage_incomplete");
+  assert.equal(child.budgetAfter.unknownCalls, 1);
+  assert.equal(child.budgetAfter.tokens.output, usage.output);
+  assert.equal(child.budgetAfter.reservedUsd, 0);
 });
 
 test("Pi command traces a blocked fresh delegation without calling the provider or leaking context", async (t) => {

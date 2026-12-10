@@ -10,6 +10,9 @@ export interface RateCard {
   cacheMode: "none" | "read" | "write";
   ttlMs: number;
   outputTokens: number;
+  billingBasis?: "operator_verified_usd" | "published_reference_usd";
+  upperInput?: number;
+  upperOutput?: number;
 }
 
 export interface Tokens {
@@ -27,9 +30,13 @@ export function parseRateCard(value: unknown): RateCard | null {
     || ![r.input, r.output, r.cacheRead, r.cacheWrite].every((x) => Number.isFinite(x) && x >= 0)
     || !["none", "read", "write"].includes(r.cacheMode)
     || !Number.isSafeInteger(r.ttlMs) || r.ttlMs < (r.cacheMode === "none" ? 0 : 1)
-    || !Number.isSafeInteger(r.outputTokens) || r.outputTokens < 1) return null;
+    || !Number.isSafeInteger(r.outputTokens) || r.outputTokens < 1
+    || (r.billingBasis !== undefined && r.billingBasis !== "operator_verified_usd" && r.billingBasis !== "published_reference_usd")
+    || (r.upperInput !== undefined && (!Number.isFinite(r.upperInput) || r.upperInput < Math.max(r.input, r.cacheRead, r.cacheWrite)))
+    || (r.upperOutput !== undefined && (!Number.isFinite(r.upperOutput) || r.upperOutput < r.output))) return null;
   return { model: r.model, source: r.source, input: r.input, output: r.output, cacheRead: r.cacheRead,
-    cacheWrite: r.cacheWrite, cacheMode: r.cacheMode, ttlMs: r.ttlMs, outputTokens: r.outputTokens };
+    cacheWrite: r.cacheWrite, cacheMode: r.cacheMode, ttlMs: r.ttlMs, outputTokens: r.outputTokens,
+    billingBasis: r.billingBasis, upperInput: r.upperInput, upperOutput: r.upperOutput };
 }
 
 export function projectPrefix(messages: readonly unknown[]) {
@@ -87,7 +94,7 @@ export function compareCalls(stay: CallEstimate, proposed: CallEstimate, rates?:
     netSavingsUsd: stay && proposed ? stay.cost.totalUsd - proposed.cost.totalUsd : null };
 }
 
-export interface LatencyEstimate { estimatedMs: number; samples: number; method: "median_same_model_and_effort" }
+export interface LatencyEstimate { estimatedMs: number; samples: number; method: "median_same_model_and_effort" | "operator_measured" }
 
 export class LatencyHistory {
   private samples = new Map<string, number[]>();
@@ -109,20 +116,63 @@ export class LatencyHistory {
 
 export type ReportedUsage = Tokens & { cacheWrite1h?: number; cost?: { total: number; totalFromProvider?: boolean } };
 
+export interface LedgerCheckpoint {
+  budget: BudgetSnapshot;
+  pendingRequestIds: string[];
+  reservations: { subtaskId: string; usd: number }[];
+}
+
 export class TaskBudget {
   private providerUsd = 0;
   private estimatedUsd = 0;
+  private referenceUsd = 0;
   private unknownCalls = 0;
   private reservations = new Map<string, number>();
   private settledChildren = new Set<string>();
+  private pendingRequests = new Set<string>();
+  private settledRequests = new Set<string>();
+  private journalFailed = false;
+  private journal?: (checkpoint: LedgerCheckpoint) => void;
   private tokens: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+  constructor(journal?: (checkpoint: LedgerCheckpoint) => void) {
+    this.journal = journal;
+    this.checkpoint();
+  }
+
+  private checkpoint(): void {
+    if (!this.journal || this.journalFailed) return;
+    try {
+      this.journal({ budget: this.snapshot(null), pendingRequestIds: [...this.pendingRequests],
+        reservations: [...this.reservations].map(([subtaskId, usd]) => ({ subtaskId, usd })) });
+    } catch {
+      this.journalFailed = true;
+    }
+  }
+
+  beginRequest(id: string): boolean {
+    if (this.settledRequests.has(id)) return false;
+    this.pendingRequests.add(id);
+    this.checkpoint();
+    if (!this.journalFailed) return true;
+    this.pendingRequests.delete(id);
+    return false;
+  }
+
+  settleRequest(id: string, usage: ReportedUsage | null, rates?: RateCard, uncertain = false) {
+    if (!this.pendingRequests.delete(id)) return null;
+    this.settledRequests.add(id);
+    return this.reconcile(usage, rates, uncertain);
+  }
 
   snapshot(ceilingUsd: number | null) {
     const knownAccountingUsd = this.providerUsd + this.estimatedUsd;
     const reservedUsd = [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0);
     return { ceilingUsd, knownAccountingUsd, providerReportedUsd: this.providerUsd, rateCardEstimatedUsd: this.estimatedUsd,
-      unknownCalls: this.unknownCalls, reservedUsd,
-      remainingUsd: ceilingUsd === null || this.unknownCalls ? null : ceilingUsd - knownAccountingUsd - reservedUsd,
+      referenceEstimatedUsd: this.referenceUsd,
+      unknownCalls: this.unknownCalls, reservedUsd, pendingCalls: this.pendingRequests.size, journalFailed: this.journalFailed,
+      remainingUsd: ceilingUsd === null || this.unknownCalls || this.pendingRequests.size || this.journalFailed
+        ? null : ceilingUsd - knownAccountingUsd - reservedUsd,
       tokens: { ...this.tokens } };
   }
 
@@ -131,16 +181,29 @@ export class TaskBudget {
     if (this.reservations.has(id) || this.settledChildren.has(id) || remaining === null
       || !Number.isFinite(remaining) || !Number.isFinite(upperBoundUsd) || upperBoundUsd < 0 || upperBoundUsd > remaining) return false;
     this.reservations.set(id, upperBoundUsd);
+    this.checkpoint();
+    if (this.journalFailed) {
+      this.reservations.delete(id);
+      return false;
+    }
     return true;
   }
 
-  reconcileChild(id: string, usage: ReportedUsage | null, rates: RateCard, attempted: boolean) {
+  reconcileChild(id: string, usage: ReportedUsage | null, rates: RateCard, attempted: boolean, uncertain = false) {
     if (!this.reservations.delete(id)) return null;
     this.settledChildren.add(id);
-    return attempted ? this.reconcile(usage, rates) : null;
+    if (attempted) return this.reconcile(usage, rates, uncertain);
+    this.checkpoint();
+    return null;
   }
 
-  reconcile(usage: ReportedUsage | null, rates?: RateCard) {
+  private conclude<T>(result: T, uncertain: boolean): T {
+    if (uncertain) this.unknownCalls++;
+    this.checkpoint();
+    return result;
+  }
+
+  reconcile(usage: ReportedUsage | null, rates?: RateCard, uncertain = false) {
     const tokens = usage && [usage.input, usage.output, usage.cacheRead, usage.cacheWrite]
       .every((count) => Number.isSafeInteger(count) && count >= 0) ? usage : null;
     if (tokens) {
@@ -149,17 +212,27 @@ export class TaskBudget {
       this.tokens.cacheRead += tokens.cacheRead;
       this.tokens.cacheWrite += tokens.cacheWrite;
     }
-    if (tokens?.cost?.totalFromProvider === true && Number.isFinite(tokens.cost.total) && tokens.cost.total >= 0) {
-      this.providerUsd += tokens.cost.total;
-      return { source: "provider_reported", costUsd: tokens.cost.total } as const;
+    const reportedUsd = tokens?.cost?.totalFromProvider === true && Number.isFinite(tokens.cost.total) && tokens.cost.total >= 0
+      ? tokens.cost.total : null;
+    if (rates?.billingBasis === "published_reference_usd") {
+      if (reportedUsd !== null) this.providerUsd += reportedUsd;
+      if (!tokens || !parseRateCard(rates) || tokens.cacheWrite1h || (rates.cacheWrite === 0 && tokens.cacheWrite > 0)) {
+        return this.conclude({ source: "unknown", costUsd: null } as const, true);
+      }
+      const costUsd = priceTokens(tokens, rates).totalUsd;
+      this.referenceUsd += costUsd;
+      return this.conclude({ source: "published_reference_estimate", costUsd } as const, uncertain);
+    }
+    if (reportedUsd !== null) {
+      this.providerUsd += reportedUsd;
+      return this.conclude({ source: "provider_reported", costUsd: reportedUsd } as const, uncertain);
     }
     if (tokens && rates && parseRateCard(rates) && !tokens.cacheWrite1h) {
       const costUsd = priceTokens(tokens, rates).totalUsd;
       this.estimatedUsd += costUsd;
-      return { source: "operator_rate_card_estimate", costUsd } as const;
+      return this.conclude({ source: "operator_rate_card_estimate", costUsd } as const, uncertain);
     }
-    this.unknownCalls += 1;
-    return { source: "unknown", costUsd: null } as const;
+    return this.conclude({ source: "unknown", costUsd: null } as const, true);
   }
 }
 

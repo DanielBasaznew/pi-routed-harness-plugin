@@ -21,6 +21,18 @@ export function classifyScope(paths: readonly string[] | null, prefixes: readonl
   return paths.some((path) => prefixes.some((prefix) => contains(prefix, path))) ? "sensitive" : "ordinary";
 }
 
+/** The fixed integration probe may read only the workspace README. */
+export function isProbeRead(tool: string, input: Record<string, unknown>, cwd: string): boolean {
+  if (tool !== "read" || typeof input.path !== "string") return false;
+  const absolute = resolve(cwd, input.path);
+  if (absolute !== resolve(cwd, "README.md")) return false;
+  try {
+    return realpathSync(absolute) === resolve(realpathSync(cwd), "README.md");
+  } catch {
+    return false;
+  }
+}
+
 export class ScopeTracker {
   private scope: Scope;
   private observedActions = 0;

@@ -122,6 +122,8 @@ export async function runBoundedChild(input: {
   const controller = new AbortController();
   const transportSignal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal;
   let attempted = false;
+  let responseCount = 0;
+  let ambiguousCharge = false;
   let status = "provider_failure";
   let message: AssistantMessage | null = null;
   let text: string | null = null;
@@ -137,6 +139,11 @@ export async function runBoundedChild(input: {
     const pending = input.stream(physical, freshContext(spec), {
       signal: transportSignal, reasoning: approved.thinkingLevel === "off" ? undefined : approved.thinkingLevel,
       maxTokens: spec.maxOutputTokens, toolChoice: "none", deferred: false,
+      maxRetries: 0, transport: "sse",
+      onResponse: ({ status }) => {
+        responseCount++;
+        if (responseCount > 1 || status < 200 || status >= 300) ambiguousCharge = true;
+      },
     }).result();
     message = await Promise.race([pending, aborted]);
     if (message.provider !== physical.provider || message.model !== physical.id) {
@@ -159,8 +166,11 @@ export async function runBoundedChild(input: {
   }
   const observed = message?.usage;
   const usage = observed && observed.totalTokens > 0 ? observed : null;
-  const reconciliation = budget.reconcileChild(subtaskId, usage, input.rates, attempted);
+  ambiguousCharge ||= responseCount !== 1;
+  const reconciliation = budget.reconcileChild(subtaskId, usage, input.rates, attempted,
+    ambiguousCharge || transportSignal.aborted || status === "provider_failure");
   if (status === "completed" && (!reconciliation || reconciliation.costUsd === null)) status = "usage_incomplete";
+  else if (status === "completed" && ambiguousCharge) status = "usage_incomplete";
   else if (reconciliation?.costUsd !== null && reconciliation?.costUsd !== undefined && reconciliation.costUsd > upperBoundUsd) {
     status = "budget_overrun";
   } else if (status === "completed" && usage && usage.output > spec.maxOutputTokens) {
