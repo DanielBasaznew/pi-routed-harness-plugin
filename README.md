@@ -85,3 +85,20 @@ In an idle Pi extension session, use `/delegate` to evaluate a JSON subtask spec
 ```
 
 Select `rules` or `weighted` before starting Pi. The command traces a fresh-context plan and its policy decision. Hosted child dispatch is disabled. File entries are caller-supplied snapshots of approved content. The child has zero tools and receives only the explicit spec. The command does not insert child text or snapshot content into the parent conversation. See [DESIGN.md](DESIGN.md) for the execution and accounting boundaries.
+
+The Docker probe writes private task journals alongside its sanitized trace. In other Pi sessions, set `ROUTED_HARNESS_LEDGER_DIR` to an existing private directory to enable journaling. A journal with unsettled activity or unknown charges is incomplete. Intelligent routing is off by default.
+
+## Step 7B opt-in routing
+
+The Docker script accepts either engine, and transfers Codex OAuth plus the optional `GEMINI_API_KEY` over stdin into container tmpfs. A Gemini key must already be present in the private launch environment. The shipped policy deliberately blocks active dispatch until a separate operator policy provides verified endpoint USD rates, a task ceiling, a latency target and observed baselines for the applicable model and effort.
+
+```sh
+ROUTED_HARNESS_MODE=active ROUTED_HARNESS_ENGINE=weighted \
+  ROUTED_HARNESS_POLICY=/path/to/verified-policy.json bash scripts/live-probe.sh
+```
+
+Use `/route` in Pi to inspect the last decision and `/route off` to pin the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. The trace includes a task receipt with the model mix, cache hit rate and accounting status. The pinned-A estimate is a cold-cache counterfactual on observed turns and can be absent when a usable rate card is missing. The fixed probe and shadow mode remain available for regression checks.
+
+## Step 7C hosted verification
+
+The opt-in reference-cost probe passed with the weighted engine. Pi dispatched Gemini at low effort, blocked a protected sentinel read, and switched to Sol at medium effort under the shared policy. The receipt reconciled both calls at published reference prices. [Verification notes](evidence/integration-probe/step-7c.md) · [Sanitized trace](evidence/integration-probe/step-7c-live.jsonl)
