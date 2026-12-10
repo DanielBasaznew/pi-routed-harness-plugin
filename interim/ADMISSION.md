@@ -1,6 +1,6 @@
 # Current Interim resubmission snapshot
 
-**Public repository scope.** The exact sealed and rubric files for the five versions below are stored in Sim Hours and were included in their successful Admission checks. This snapshot contains the world, public scenario files and supporting documentation.
+**Repository scope.** This snapshot includes the world and all five complete authored incident bundles. The sealed and rubric files match the exact files stored and admitted in Sim Hours. Historical package archives are excluded.
 
 Copperline `software/basaznewdaniel-copperline` **1.3.0**, hash `sha256:4933a1aeee4647cf8099bfa2eb1c24732b0da9a37f304c5a3acfbc40612f04eb`. Swan reports 28 components, six green checklist items and one submission attempt remaining. The submission operation includes all five passed scenarios.
 

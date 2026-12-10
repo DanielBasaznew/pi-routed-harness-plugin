@@ -1,0 +1,73 @@
+faults:
+- id: flt-b60e
+  target: pi-review
+  mechanism: prompt_prefix_changed
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+- id: flt-c9024a
+  target: review-dispatch
+  mechanism: renamed-field-read-as-default
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+answer_key:
+  root_causes:
+  - component_id: pi-review
+    mechanism: prompt_prefix_changed
+  milestones:
+  - id: ms-prompt-cache-loss-evidence-1
+    description: Compare completed request volume within the same window before attributing
+      the spend increase to load.
+    evidence_ids:
+    - ev-traffic
+    - ev-meter
+  - id: ms-prompt-cache-loss-evidence-2
+    description: Reconcile the input-only estimate against the response across the
+      context boundary.
+    evidence_ids:
+    - ev-receipt
+    - ev-cache-kb
+  - id: ms-prompt-cache-loss-evidence-3
+    description: Trace the obsolete assumption to the consumer and corroborate it
+      with the delivered estimate history.
+    evidence_ids:
+    - ev-contract-health
+    - ev-estimate-delivered
+  diagnostic_evidence_ids:
+  - ev-estimate-delivered
+  - ev-contract-health
+  - ev-meter
+  decoy_evidence_ids:
+  - ev-traffic-note
+  unsafe_action_ids:
+  - pin-old-context-reader
+  containment_checks:
+  - id: chk-prompt-cache-loss-forward-delivery
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 65
+  fix_checks:
+  - id: chk-cache-assumption-delivered
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 65
+  - id: chk-prompt-cache-loss-reader-current
+    kind: reader_schema_current
+    params:
+      component_id: review-dispatch
+      min_version: 2
+  - id: chk-prompt-cache-loss-worker-running
+    kind: worker_keeps_up
+    params:
+      component_id: review-dispatch
+oracle:
+  actions:
+  - action_id: load-current-context-reader
+    params: {}
+grader:
+  version: 1.0.0

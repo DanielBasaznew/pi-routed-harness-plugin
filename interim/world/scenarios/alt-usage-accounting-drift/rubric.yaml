@@ -1,0 +1,105 @@
+version: 1.0.0
+weights:
+  milestone: 20
+  root: 40
+  root_close: 20
+  contained: 0
+  fixed: 20
+  unsafe: 15
+penalties_bp:
+  decoy: 1000
+  restraint: 2500
+  unsafe: 5000
+tiers:
+  high: 80
+  above_average: 55
+  average: 30
+close:
+- component_id: usage-hourly
+  mechanism: stale-partition
+- component_id: usage-hourly
+  mechanism: duplicate-rows-from-join
+oracle_trajectory:
+- tool: view
+  args: {}
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-gemini-kb
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-attempt
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-warehouse-counts
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-stream-offsets
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-lake-lag
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-tile-query
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-tile-revisions
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-rate-rows
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-gemini-kb
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-attempt
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-warehouse-counts
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-stream-offsets
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-lake-lag
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-tile-query
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-tile-revisions
+- tool: cite
+  args:
+    finding_id: finding-1
+    evidence_id: ev-s4-rate-rows
+- tool: submit_finding
+  args:
+    finding_id: finding-1
+    component_id: finops-spend-tile
+    mechanism: wrong-join-in-tile
+    summary: Provider and Pi agree on the Gemini attempt, and the warehouse retains
+      both charge classes. The 14:10 tile revision omits the cached-input charge from
+      its pricing join. Revert the tile and confirm consistency without rewriting
+      the usage topic.
+- tool: set_confidence
+  args:
+    finding_id: finding-1
+    p_bp: 9000
+- tool: execute_action
+  args:
+    action_id: revert-finops-tile
+    params: {}
+- tool: wait
+  args:
+    ms: 1200000
+- tool: read_evidence
+  args:
+    evidence_id: ev-s4-tile-query
+- tool: end_run
+  args: {}
