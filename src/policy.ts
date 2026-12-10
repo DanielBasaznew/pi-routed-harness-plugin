@@ -1,0 +1,251 @@
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Recommendation, RoutingContext, Tier } from "./engines.ts";
+import { parseRateCard, type BudgetSnapshot, type LatencyEstimate, type RateCard, type compareCalls } from "./cost.ts";
+import { classifyScope, validPath, type ScopeTracker } from "./scope.ts";
+
+const levels: readonly ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const tierRank: Record<Tier, number> = { economy: 0, frontier: 1 };
+
+export interface PolicyModel {
+  provider: string;
+  id: string;
+  tier: Tier;
+}
+
+export interface PolicyConfig {
+  version: string;
+  models: PolicyModel[];
+  minimumTier: Tier;
+  sensitive: { pathPrefixes: string[]; minimumTier: Tier; minimumThinking: ModelThinkingLevel };
+  allowModelSwitches: boolean;
+  taskCostCeilingUsd: number | null;
+  latencyTargetMs: number | null;
+  rateCards: RateCard[];
+}
+
+export interface PreDispatchEvidence {
+  economics: ReturnType<typeof compareCalls>;
+  budget: BudgetSnapshot;
+  latency: LatencyEstimate | null;
+}
+
+type ModelRef = Pick<PolicyModel, "provider" | "id">;
+export type PolicyConfigState =
+  | { config: PolicyConfig; error?: never }
+  | { config?: never; error: "policy_missing" | "policy_invalid" };
+
+export interface PolicyInput {
+  configState: PolicyConfigState;
+  recommendation: Recommendation | null;
+  reason: RoutingContext["reason"];
+  previousModel: ModelRef | null;
+  /** Complete workspace-relative scope supplied by a trusted caller. Null means unknown. */
+  trustedPaths: readonly string[] | null;
+  tools: RoutingContext["tools"];
+  availableModels: readonly (ModelRef & { thinkingLevels: readonly ModelThinkingLevel[] })[];
+  observedScope?: ReturnType<ScopeTracker["snapshot"]>;
+  assess?: (model: PolicyModel, thinkingLevel: ModelThinkingLevel) => PreDispatchEvidence;
+}
+
+export interface PolicyDecision {
+  mode: "shadow";
+  dispatchReady: false;
+  policyVersion: string | null;
+  status: "approved" | "overridden" | "blocked";
+  recommendation: Recommendation | null;
+  approved: { model: PolicyModel; thinkingLevel: ModelThinkingLevel } | null;
+  rules: string[];
+  explanation: string;
+  evidence: {
+    scope: "ordinary" | "sensitive" | "unknown";
+    minimumTier: Tier | null;
+    minimumThinking: ModelThinkingLevel | null;
+    previousModel: ModelRef | null;
+    tools: RoutingContext["tools"];
+    scopeObservations: PolicyInput["observedScope"] | null;
+    preDispatch: { model: string; assessment: PreDispatchEvidence | null; rejectedBy: string[] }[];
+  };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isTier(value: unknown): value is Tier {
+  return value === "economy" || value === "frontier";
+}
+
+function isThinking(value: unknown): value is ModelThinkingLevel {
+  return levels.includes(value as ModelThinkingLevel);
+}
+
+function validLimit(value: unknown): boolean {
+  return value === null || (typeof value === "number" && Number.isFinite(value) && value > 0);
+}
+
+function modelKey(model: ModelRef): string {
+  return `${model.provider}/${model.id}`;
+}
+
+export function parsePolicy(value: unknown): PolicyConfigState {
+  if (!record(value) || typeof value.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)
+    || !isTier(value.minimumTier) || typeof value.allowModelSwitches !== "boolean"
+    || !validLimit(value.taskCostCeilingUsd) || !validLimit(value.latencyTargetMs)
+    || !record(value.sensitive) || !isTier(value.sensitive.minimumTier) || !isThinking(value.sensitive.minimumThinking)
+    || !Array.isArray(value.sensitive.pathPrefixes) || !value.sensitive.pathPrefixes.length
+    || !value.sensitive.pathPrefixes.every(validPath) || !Array.isArray(value.models)) {
+    return { error: "policy_invalid" };
+  }
+  const models: PolicyModel[] = [];
+  const ids = new Set<string>();
+  for (const candidate of value.models) {
+    if (!record(candidate) || typeof candidate.provider !== "string" || !/^[\w.-]+$/.test(candidate.provider)
+      || typeof candidate.id !== "string" || !/^\S+$/.test(candidate.id) || !isTier(candidate.tier)) {
+      return { error: "policy_invalid" };
+    }
+    const model = { provider: candidate.provider, id: candidate.id, tier: candidate.tier };
+    const id = modelKey(model);
+    if (ids.has(id)) return { error: "policy_invalid" };
+    ids.add(id);
+    models.push(model);
+  }
+  const rateCards: RateCard[] = [];
+  const priced = new Set<string>();
+  const rawCards = value.rateCards === undefined ? [] : value.rateCards;
+  if (!Array.isArray(rawCards)) return { error: "policy_invalid" };
+  for (const raw of rawCards) {
+    const card = parseRateCard(raw);
+    if (!card || priced.has(card.model)) return { error: "policy_invalid" };
+    priced.add(card.model);
+    rateCards.push(card);
+  }
+  return {
+    config: {
+      version: value.version,
+      models,
+      minimumTier: value.minimumTier,
+      sensitive: {
+        pathPrefixes: [...value.sensitive.pathPrefixes],
+        minimumTier: value.sensitive.minimumTier,
+        minimumThinking: value.sensitive.minimumThinking,
+      },
+      allowModelSwitches: value.allowModelSwitches,
+      taskCostCeilingUsd: value.taskCostCeilingUsd as number | null,
+      latencyTargetMs: value.latencyTargetMs as number | null,
+      rateCards,
+    },
+  };
+}
+
+export function evaluatePolicy(input: PolicyInput): PolicyDecision {
+  const { config, error } = input.configState;
+  const { recommendation, previousModel, tools, trustedPaths } = input;
+  const rules: string[] = [];
+  const evidence: PolicyDecision["evidence"] = {
+    scope: "unknown", minimumTier: null, minimumThinking: null, previousModel, tools,
+    scopeObservations: input.observedScope ?? null, preDispatch: [],
+  };
+  const base = { mode: "shadow", dispatchReady: false, policyVersion: config?.version ?? null,
+    recommendation, rules, evidence } as const;
+  function block(rule: string, explanation: string): PolicyDecision {
+    rules.push(rule);
+    return { ...base, status: "blocked", approved: null, explanation };
+  }
+  if (!config) return block(error, "A valid operator policy is required.");
+  if (!recommendation || !isTier(recommendation.tier) || !isThinking(recommendation.thinkingLevel)
+    || !tools || !Object.values(tools).every((count) => Number.isSafeInteger(count) && count >= 0)
+    || [tools.results, tools.openFailures, tools.failedTestCommands, tools.repeatedFailures, tools.recoveredTestCommands]
+      .some((count) => count === undefined)) {
+    return block("invalid_input", "Routing advice and observed tool counters are required.");
+  }
+
+  let minimumTier = config.minimumTier;
+  let minimumThinking: ModelThinkingLevel = "off";
+  rules.push("allowlist", "capability_floor", "supported_thinking");
+  evidence.scope = classifyScope(trustedPaths, config.sensitive.pathPrefixes);
+  if (input.observedScope?.classification === "sensitive") evidence.scope = "sensitive";
+  else if (input.observedScope?.classification === "unknown" && evidence.scope !== "sensitive") evidence.scope = "unknown";
+  if (evidence.scope !== "ordinary") {
+    rules.push(evidence.scope === "unknown" ? "unknown_scope_sensitive_floor" : "sensitive_floor");
+    if (tierRank[config.sensitive.minimumTier] > tierRank[minimumTier]) minimumTier = config.sensitive.minimumTier;
+    minimumThinking = config.sensitive.minimumThinking;
+  }
+  if (tools.failedTestCommands > 0 || tools.repeatedFailures > 0) {
+    rules.push("failure_escalation");
+    minimumTier = "frontier";
+  }
+  const previousKey = previousModel ? modelKey(previousModel) : null;
+  const previous = config.models.find((model) => modelKey(model) === previousKey);
+  if (input.reason !== "user" && previous?.tier === "frontier") {
+    if (tools.recoveredTestCommands > 0 && tools.openFailures === 0) {
+      rules.push("recovery_observed");
+    } else {
+      rules.push("hold_frontier_until_recovery");
+      minimumTier = "frontier";
+    }
+  }
+  evidence.minimumTier = minimumTier;
+  evidence.minimumThinking = minimumThinking;
+
+  const locked = input.reason === "retry" || input.reason === "direct" || (!config.allowModelSwitches && previousKey !== null);
+  if (locked) rules.push("model_switch_locked");
+  const available = new Map(input.availableModels.map((model) => [modelKey(model), model]));
+  const eligible = config.models.flatMap((model) => {
+    const runtime = available.get(modelKey(model));
+    if (!runtime || tierRank[model.tier] < tierRank[minimumTier]) return [];
+    const supported = levels.filter((level, index) =>
+      index >= levels.indexOf(minimumThinking) && runtime.thinkingLevels.includes(level));
+    if (!supported.length) return [];
+    const thinkingLevel = supported.find((level) => levels.indexOf(level) >= levels.indexOf(recommendation.thinkingLevel))
+      ?? supported[supported.length - 1]!;
+    return [{ model, thinkingLevel }];
+  });
+  if (!eligible.length) return block("no_eligible_model", "No available allowlisted model meets the capability and thinking floors.");
+  const candidates = locked ? eligible.filter(({ model }) => modelKey(model) === previousKey) : eligible;
+  if (!candidates.length) return block("conflicting_constraints", "The model lock and eligibility requirements cannot both be satisfied.");
+  const ranked = [...candidates].sort((a, b) =>
+    Number(b.model.tier === recommendation.tier) - Number(a.model.tier === recommendation.tier)
+    || Number(modelKey(b.model) === previousKey) - Number(modelKey(a.model) === previousKey));
+  const checked = ranked.map((choice) => {
+    const key = modelKey(choice.model);
+    const assessment = input.assess?.(choice.model, choice.thinkingLevel) ?? null;
+    const rejectedBy: string[] = [];
+    const switching = previousKey !== null && key !== previousKey;
+    const savings = assessment?.economics.netSavingsUsd;
+    if (switching && (typeof savings !== "number" || !Number.isFinite(savings))) rejectedBy.push("switch_cost_unknown");
+    if (config.taskCostCeilingUsd !== null) {
+      const budget = assessment?.budget;
+      const estimate = assessment?.economics.proposed;
+      const cost = estimate && Math.max(estimate.modeledColdCostUsd, estimate.cost.totalUsd);
+      if (!budget || budget.unknownCalls || !Number.isFinite(budget.knownAccountingUsd)
+        || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) rejectedBy.push("budget_unknown");
+      else if (budget.knownAccountingUsd + cost > config.taskCostCeilingUsd) rejectedBy.push("budget_exceeded");
+    }
+    if (config.latencyTargetMs !== null) {
+      const latency = assessment?.latency?.estimatedMs;
+      if (typeof latency !== "number" || !Number.isFinite(latency) || latency < 0) rejectedBy.push("latency_unknown");
+      else if (latency > config.latencyTargetMs) rejectedBy.push("latency_exceeded");
+    }
+    evidence.preDispatch.push({ model: key, assessment, rejectedBy });
+    return { choice, key, savings, rejectedBy };
+  });
+  let chosen = checked.find((entry) => !entry.rejectedBy.length);
+  if (!chosen) return block("pre_dispatch_conflict", "No quality-eligible choice passes the switching, budget, and latency checks.");
+  const stay = checked.find((entry) => entry.key === previousKey && !entry.rejectedBy.length);
+  if (chosen.key !== previousKey && previousKey !== null) {
+    if (stay && chosen.savings! <= 0) {
+      chosen.rejectedBy.push("stay_cheaper_or_equal");
+      chosen = stay;
+      rules.push("stay_cheaper_or_equal");
+    } else {
+      rules.push(stay ? "switch_expected_savings" : "switch_required_by_constraints");
+    }
+  }
+  const approved = chosen.choice;
+  if (approved.model.tier !== recommendation.tier) rules.push("tier_override");
+  if (approved.thinkingLevel !== recommendation.thinkingLevel) rules.push("thinking_override");
+  const overridden = approved.model.tier !== recommendation.tier || approved.thinkingLevel !== recommendation.thinkingLevel;
+  return { ...base, status: overridden ? "overridden" : "approved", approved,
+    explanation: overridden ? "Policy changed the advised tier or effort to an eligible choice."
+      : "The advised tier and effort have an eligible choice under the implemented rules." };
+}

@@ -1,18 +1,32 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import type { ExtensionAPI, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { selectEngine, type Recommendation } from "./engines.ts";
+import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision } from "./policy.ts";
+import { buildRoutingContext } from "./routing-context.ts";
+import { compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget, type CacheState, type CallIdentity } from "./cost.ts";
+import { ScopeTracker } from "./scope.ts";
 
-type Model = ModelRouteRequest["model"];
 type ModelRef = { provider: string; id: string };
 const rule = "temporary-tool-follow-up-v1";
 
-function modelRef(model: Model): ModelRef {
+function modelRef(model: ModelRef): ModelRef {
   return { provider: model.provider, id: model.id };
 }
 
 function sameModel(left: ModelRef, right: ModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
+}
+
+function loadPolicy(): PolicyConfigState {
+  try {
+    const path = process.env.ROUTED_HARNESS_POLICY ?? new URL("../policy.json", import.meta.url);
+    return parsePolicy(JSON.parse(readFileSync(path, "utf8")));
+  } catch (error) {
+    return { error: (error as NodeJS.ErrnoException).code === "ENOENT" ? "policy_missing" : "policy_invalid" };
+  }
 }
 
 function readModelRef(value: string | undefined, variable: string): ModelRef {
@@ -40,28 +54,73 @@ export function chooseModel(
 
 export default function routedHarnessProbe(pi: ExtensionAPI): void {
   const tracePath = process.env.ROUTED_HARNESS_TRACE;
+  const engine = selectEngine(process.env.ROUTED_HARNESS_ENGINE);
+  const configState = loadPolicy();
+  const ceiling = configState.config?.taskCostCeilingUsd ?? null;
+  const rates = new Map(configState.config?.rateCards.map((card) => [card.model, card]));
+  const prefixes = configState.config?.sensitive.pathPrefixes ?? [];
+  const latency = new LatencyHistory();
+  let budget = new TaskBudget();
+  let taskId = randomUUID();
+  let scope = new ScopeTracker(prefixes);
+  let newTask = false;
+  let cache: CacheState = null;
+  let cacheEpoch = 0;
   const runId = randomUUID();
   function write(record: object): void {
     if (tracePath) appendFileSync(tracePath, JSON.stringify({ runId, rule, ...record }) + "\n", { mode: 0o600 });
   }
 
-  function makeCall(request: ModelRouteRequest, selected: ModelRef) {
+  function makeCall(request: ModelRouteRequest, selected: ModelRef, recommendation: Recommendation | undefined,
+    policy: PolicyDecision | undefined, probeEstimate: ReturnType<typeof compareCalls>,
+    latencyEstimate: ReturnType<LatencyHistory["estimate"]>) {
     const previous = request.failed?.model ?? request.previous?.model;
     return {
       requestId: randomUUID(),
+      taskId,
       reason: request.reason,
       selected,
       previous: previous ? modelRef(previous) : null,
       switchPlanned: previous ? !sameModel(previous, selected) : false,
+      recommendation,
+      policy,
+      probeEstimate,
+      latencyEstimate,
+      budgetBefore: budget.snapshot(ceiling),
+      scope: scope.snapshot(),
+      cacheEpoch,
     };
   }
 
-  let pending: { call: ReturnType<typeof makeCall>; startedAt: number } | undefined;
+  let pending: { call: ReturnType<typeof makeCall>; startedAt: number; prefix: ReturnType<typeof projectPrefix> } | undefined;
 
-  pi.on("session_start", () => write({ type: "extension_loaded", model: "routed-harness/probe" }));
+  function resetTask() {
+    taskId = randomUUID();
+    scope = new ScopeTracker(prefixes);
+    budget = new TaskBudget();
+    newTask = false;
+  }
+  pi.on("session_start", () => {
+    resetTask();
+    cache = null;
+    cacheEpoch++;
+    write({ type: "extension_loaded", model: "routed-harness/probe" });
+  });
+  pi.on("before_agent_start", () => {
+    if (newTask) resetTask();
+  });
+  pi.on("tool_call", (event, ctx) => scope.observe(event.toolName, event.input, ctx.cwd));
+  pi.on("session_before_compact", () => {
+    cache = "compaction";
+    cacheEpoch++;
+  });
+  pi.on("session_compact", () => {
+    cache = "compaction";
+    cacheEpoch++;
+  });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || !pending) return;
-    const { call, startedAt } = pending;
+    const { call, startedAt, prefix } = pending;
     pending = undefined;
     const dispatched = { provider: message.provider, id: message.model };
     const matched = sameModel(call.selected, dispatched);
@@ -70,6 +129,19 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       (message.stopReason !== "error" && message.stopReason !== "aborted") ||
       input > 0 || output > 0 || totalTokens > 0 || cacheRead > 0 || cacheWrite > 0
     );
+    const target = { model: `${message.provider}/${message.model}`, thinking: message.thinkingLevel ?? "unknown" };
+    const actualLatency = matched ? message.durationMs ?? performance.now() - startedAt : null;
+    const reconciled = budget.reconcile(hasUsage ? message.usage : null, rates.get(target.model));
+    const stale = cacheEpoch !== call.cacheEpoch;
+    if (hasUsage && !stale && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      cache = { target, prefix, observedAt: performance.now(), reusableTokens: cacheRead + cacheWrite };
+    } else if (!stale) {
+      cache = "unobserved_call";
+    }
+    if (matched && message.durationMs !== undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      latency.observe(target, message.durationMs);
+    }
+    const estimate = call.probeEstimate.proposed;
     write({
       type: "call",
       ...call,
@@ -80,13 +152,30 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       providerThinkingLevel: matched ? message.providerThinkingLevel ?? null : null,
       stopReason: message.stopReason,
       usage: hasUsage ? { input, output, totalTokens, cacheRead, cacheWrite, cacheWrite1h, reasoning } : null,
-      latencyMs: matched ? message.durationMs ?? performance.now() - startedAt : null,
+      latencyMs: actualLatency,
       latencySource: matched ? (message.durationMs === undefined ? "route_to_message_end" : "pi_response") : null,
+      budgetAfter: budget.snapshot(ceiling),
+      reconciliation: {
+        ...reconciled,
+        piCatalogEstimateUsd: hasUsage && message.usage.cost?.totalFromProvider !== true ? message.usage.cost?.total ?? null : null,
+        cacheInvalidatedAfterEstimate: stale,
+        costDeltaUsd: !stale && estimate && reconciled.source === "operator_rate_card_estimate"
+          ? reconciled.costUsd - estimate.cost.totalUsd : null,
+        tokenDeltas: !stale && estimate && hasUsage ? {
+          input: input - estimate.tokens.input, output: output - estimate.tokens.output,
+          cacheRead: cacheRead - estimate.tokens.cacheRead, cacheWrite: cacheWrite - estimate.tokens.cacheWrite,
+        } : null,
+        latencyDeltaMs: call.latencyEstimate && message.durationMs !== undefined && matched
+          ? message.durationMs - call.latencyEstimate.estimatedMs : null,
+      },
     });
   });
   pi.on("agent_settled", () => {
+    newTask = true;
     if (!pending) return;
-    write({ type: "call_unobserved", ...pending.call });
+    const reconciliation = budget.reconcile(null);
+    cache = "unobserved_call";
+    write({ type: "call_unobserved", ...pending.call, reconciliation, budgetAfter: budget.snapshot(ceiling) });
     pending = undefined;
   });
 
@@ -101,17 +190,52 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       if (sameModel(modelA, modelB)) throw new Error("Configure two distinct physical models");
 
       const selected = chooseModel(request, modelA, modelB);
+      const prefix = projectPrefix(request.messages);
+      const now = performance.now();
+      const previous = request.failed ?? request.previous;
+      const staying = previous ? { model: `${previous.model.provider}/${previous.model.id}`,
+        thinking: previous.thinkingLevel ?? "unknown" } : null;
+      const estimate = (target: CallIdentity) => estimateCall(target, prefix, cache, rates.get(target.model), now);
+      const stayEstimate = staying ? estimate(staying) : null;
+      function assess(ref: ModelRef, thinking: string) {
+        const target = { model: `${ref.provider}/${ref.id}`, thinking };
+        return { economics: compareCalls(stayEstimate, estimate(target), rates.get(target.model)),
+          budget: budget.snapshot(ceiling), latency: latency.estimate(target) };
+      }
+      const probeAssessment = assess(selected, request.thinkingLevel);
+      const context = engine && buildRoutingContext(request, modelB, modelA);
+      const recommendation = context && engine?.recommend(structuredClone(context));
+      const policy = context && evaluatePolicy({
+        configState,
+        recommendation: recommendation ?? null,
+        reason: request.reason,
+        previousModel: context.previousModel && modelRef(context.previousModel),
+        trustedPaths: null,
+        observedScope: scope.snapshot(),
+        assess,
+        tools: context.tools,
+        availableModels: (configState.config?.models ?? []).flatMap((entry) => {
+          const candidate = ctx.modelRegistry.find(entry.provider, entry.id);
+          if (!candidate || candidate.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(candidate)) return [];
+          return [{ ...modelRef(candidate), thinkingLevels: getSupportedThinkingLevels(candidate) }];
+        }),
+      });
+      const call = makeCall(request, selected, recommendation, policy, probeAssessment.economics, probeAssessment.latency);
       const model = ctx.modelRegistry.find(selected.provider, selected.id);
       if (!model || model.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+        write({ type: "probe_unavailable", ...call });
         throw new Error("The selected probe model is unavailable or missing provider authentication");
       }
 
-      const call = makeCall(request, selected);
+      // The integration probe is the only dispatch path until pre-dispatch checks are complete.
       if (request.reason === "direct") {
         // Pi's agent-loop message_end cannot supply usage for direct calls such as compaction.
-        write({ type: "direct_route", ...call });
+        const reconciliation = budget.reconcile(null);
+        cache = "unobserved_call";
+        cacheEpoch++;
+        write({ type: "direct_route", ...call, reconciliation, budgetAfter: budget.snapshot(ceiling) });
       } else {
-        pending = { call, startedAt: performance.now() };
+        pending = { call, startedAt: performance.now(), prefix };
       }
       return { model, thinkingLevel: request.thinkingLevel };
     },

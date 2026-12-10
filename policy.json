@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "models": [],
+  "minimumTier": "economy",
+  "sensitive": {
+    "pathPrefixes": ["payments", "auth"],
+    "minimumTier": "frontier",
+    "minimumThinking": "medium"
+  },
+  "allowModelSwitches": true,
+  "taskCostCeilingUsd": null,
+  "latencyTargetMs": null,
+  "rateCards": []
+}

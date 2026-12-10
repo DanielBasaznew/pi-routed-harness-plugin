@@ -1,0 +1,70 @@
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+
+export type Scope = "ordinary" | "sensitive" | "unknown";
+const pathTools = new Set(["read", "write", "edit", "grep", "find", "ls"]);
+const recursiveTools = new Set(["grep", "find", "ls"]);
+
+export function validPath(value: unknown): value is string {
+  return typeof value === "string" && !/[\\:\x00-\x1f\x7f]/.test(value)
+    && value.split("/").every((part) => part.trim() === part && part !== "" && part !== "." && part !== "..");
+}
+
+function contains(root: string, path: string): boolean {
+  const prefix = root.toLowerCase();
+  const child = path.toLowerCase();
+  return child === prefix || child.startsWith(prefix + "/");
+}
+
+export function classifyScope(paths: readonly string[] | null, prefixes: readonly string[]): Scope {
+  if (!paths?.length || !paths.every(validPath)) return "unknown";
+  return paths.some((path) => prefixes.some((prefix) => contains(prefix, path))) ? "sensitive" : "ordinary";
+}
+
+export class ScopeTracker {
+  private scope: Scope;
+  private observedActions = 0;
+  private opaqueActions = 0;
+  private prefixes: readonly string[];
+  private confinedPaths: readonly string[] | null;
+
+  constructor(prefixes: readonly string[], confinedPaths: readonly string[] | null = null) {
+    this.prefixes = prefixes;
+    this.confinedPaths = confinedPaths;
+    this.scope = classifyScope(confinedPaths, prefixes);
+  }
+
+  observe(tool: string, input: Record<string, unknown>, cwd: string): void {
+    this.observedActions++;
+    if (!pathTools.has(tool) || typeof input.path !== "string" || !input.path.trim()) {
+      this.markUnknown();
+      return;
+    }
+    const absolute = resolve(cwd, input.path);
+    const lexical = relative(cwd, absolute).split(sep).join("/");
+    const coversSensitive = (path: string) => this.prefixes.some((prefix) =>
+      contains(prefix, path) || (recursiveTools.has(tool) && contains(path, prefix)));
+    if (validPath(lexical) && coversSensitive(lexical)) this.scope = "sensitive";
+    try {
+      const canonical = relative(realpathSync(cwd), realpathSync(absolute)).split(sep).join("/");
+      if (isAbsolute(canonical) || !validPath(canonical)) {
+        this.markUnknown();
+      } else if (coversSensitive(canonical)) {
+        this.scope = "sensitive";
+      } else if (this.confinedPaths && !this.confinedPaths.some((path) => contains(path, lexical) && contains(path, canonical))) {
+        this.markUnknown();
+      }
+    } catch {
+      this.markUnknown();
+    }
+  }
+
+  private markUnknown(): void {
+    this.opaqueActions++;
+    if (this.scope !== "sensitive") this.scope = "unknown";
+  }
+
+  snapshot() {
+    return { classification: this.scope, observedActions: this.observedActions, opaqueActions: this.opaqueActions };
+  }
+}
