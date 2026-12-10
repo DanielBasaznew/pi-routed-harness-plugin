@@ -49,3 +49,29 @@ The temporary rule sends each new user request to A and sends a continuation aft
 The JSONL trace contains a load marker and a record for each observed assistant call. Compare `selected` with `dispatched`, then confirm that the continuation records A as `previous` and B as `dispatched`. Usage and cache tokens are Pi-normalized provider telemetry. Latency uses Pi's response duration when available, with a labeled route-to-message fallback. Direct routes such as compaction and calls that settle without a matching response have separate records for the decision only.
 
 Run the automated probe tests with `npm test`.
+
+### Reproduce the live Codex probe
+
+With Docker running, a local `ubuntu:latest` image, Pi authenticated for OpenAI Codex, and the locked Node dependencies installed, run:
+
+```sh
+bash scripts/live-probe.sh
+```
+
+The script checks authenticated model availability, runs one read-only task, and verifies that A and B dispatched in order. It retains the structured trace in a private temporary directory. Raw Pi output and the scoped Codex auth entry remain in the container's temporary filesystem. Override the defaults with `ROUTED_HARNESS_MODEL_A` and `ROUTED_HARNESS_MODEL_B` as needed. [Original live integration evidence](evidence/integration-probe/README.md)
+
+## Step 3 routing engines
+
+Set `ROUTED_HARNESS_ENGINE=rules` or `ROUTED_HARNESS_ENGINE=weighted` to attach an advisory recommendation to each probe call. For example:
+
+```sh
+ROUTED_HARNESS_ENGINE=weighted bash scripts/live-probe.sh
+```
+
+- `rules` checks unresolved test-command or repeated tool failures first, then complex scope, recovery and continuity. With insufficient evidence at entry, it recommends frontier with low confidence.
+- `weighted` adds points for complexity, open failures, repeated failures, and frontier continuity, and subtracts points for verified test-command recovery. A score of 3 or higher recommends frontier.
+- Both engines return an engine ID, tier, requested effort, reason, summarized evidence, and heuristic confidence. Evidence comes from the current user turn in Pi's projected transcript. Recognized standalone test commands use Pi's tool error flag. A successful rerun of the same invocation provides a recovery signal. Compound or unmatched calls contribute general tool evidence when their results indicate failure.
+
+The probe maps A to the illustrative frontier tier and B to economy for recommendation evidence. These labels carry no pricing claim. Both engines send their recommendations to the same [shadow policy gate](POLICY.md) and still exercise the original A-to-B probe. Omitting `ROUTED_HARNESS_ENGINE` runs the original probe without recommendations or policy decisions.
+
+The probe trace also records task IDs, scope observations, stay and proposed estimates, latency estimates, and budget reconciliation. The default policy intentionally has no approved models or provider rate cards. Unknown costs appear as null. See [POLICY.md](POLICY.md) for rate-card inputs and enforcement rules.
