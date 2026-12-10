@@ -41,6 +41,7 @@ test("the extension registers the probe and records completed assistant calls", 
   const handlers = new Map();
   const registrations = [];
   extension({
+    registerCommand: () => {},
     on: (name, handler) => handlers.set(name, handler),
     registerVirtualModel: (definition) => registrations.push(definition),
   });

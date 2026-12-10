@@ -112,6 +112,7 @@ test("config swaps shadow recommendations through the same Pi extension without 
     const handlers = new Map();
     let probe;
     extension({
+      registerCommand: () => {},
       on: (name, handler) => handlers.set(name, handler),
       registerVirtualModel: (definition) => { probe = definition; },
     });

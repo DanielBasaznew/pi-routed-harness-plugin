@@ -217,9 +217,9 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
       const budget = assessment?.budget;
       const estimate = assessment?.economics.proposed;
       const cost = estimate && Math.max(estimate.modeledColdCostUsd, estimate.cost.totalUsd);
-      if (!budget || budget.unknownCalls || !Number.isFinite(budget.knownAccountingUsd)
+      if (!budget || budget.unknownCalls || !Number.isFinite(budget.knownAccountingUsd) || !Number.isFinite(budget.reservedUsd)
         || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) rejectedBy.push("budget_unknown");
-      else if (budget.knownAccountingUsd + cost > config.taskCostCeilingUsd) rejectedBy.push("budget_exceeded");
+      else if (budget.knownAccountingUsd + budget.reservedUsd + cost > config.taskCostCeilingUsd) rejectedBy.push("budget_exceeded");
     }
     if (config.latencyTargetMs !== null) {
       const latency = assessment?.latency?.estimatedMs;

@@ -113,13 +113,31 @@ export class TaskBudget {
   private providerUsd = 0;
   private estimatedUsd = 0;
   private unknownCalls = 0;
+  private reservations = new Map<string, number>();
+  private settledChildren = new Set<string>();
   private tokens: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
   snapshot(ceilingUsd: number | null) {
     const knownAccountingUsd = this.providerUsd + this.estimatedUsd;
+    const reservedUsd = [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0);
     return { ceilingUsd, knownAccountingUsd, providerReportedUsd: this.providerUsd, rateCardEstimatedUsd: this.estimatedUsd,
-      unknownCalls: this.unknownCalls, remainingUsd: ceilingUsd === null || this.unknownCalls ? null : ceilingUsd - knownAccountingUsd,
+      unknownCalls: this.unknownCalls, reservedUsd,
+      remainingUsd: ceilingUsd === null || this.unknownCalls ? null : ceilingUsd - knownAccountingUsd - reservedUsd,
       tokens: { ...this.tokens } };
+  }
+
+  reserveChild(id: string, upperBoundUsd: number, ceilingUsd: number): boolean {
+    const remaining = this.snapshot(ceilingUsd).remainingUsd;
+    if (this.reservations.has(id) || this.settledChildren.has(id) || remaining === null
+      || !Number.isFinite(remaining) || !Number.isFinite(upperBoundUsd) || upperBoundUsd < 0 || upperBoundUsd > remaining) return false;
+    this.reservations.set(id, upperBoundUsd);
+    return true;
+  }
+
+  reconcileChild(id: string, usage: ReportedUsage | null, rates: RateCard, attempted: boolean) {
+    if (!this.reservations.delete(id)) return null;
+    this.settledChildren.add(id);
+    return attempted ? this.reconcile(usage, rates) : null;
   }
 
   reconcile(usage: ReportedUsage | null, rates?: RateCard) {

@@ -32,3 +32,9 @@ The tool hook observes built-in path operations before execution. It checks lexi
 Policy evaluation is in shadow mode for both engines. Every decision has `dispatchReady: false`. The original A-to-B integration probe still dispatches through its own test rule and can therefore produce a call alongside a blocked shadow decision. These runs are integration evidence.
 
 Before enabling active routing, verify model eligibility and rate cards, establish a pre-tool confinement boundary, account for internal and delegated requests, and add durable task accounting and reservations for concurrent work. Validate prefix and output estimates against provider usage and define a cold-start latency strategy. The current task ledger is in memory and direct calls without usage mark it incomplete.
+
+## Delegation
+
+`/delegate` evaluates the same allowlist, capability, thinking, budget and latency rules with a cold child context. A protected snapshot or sensitive parent keeps the sensitive classification. All other delegated scope is unknown and receives the sensitive floor. The child can use only the provided text snapshots. Its tool list is empty, and a tool request returned by a provider is rejected without executing it.
+
+A child would reserve against the parent ceiling before sending one request. The modeled reservation uses the model context window at the highest configured input bucket rate, plus the bounded output at the output rate. Other outstanding reservations reduce available budget. The output cap and timeout are sent or enforced separately. Completion releases the reservation and charges observed usage once. Timeout, cancellation, and missing usage after an attempted send leave the ledger incomplete. Provider-side retries and billing after cancellation remain unverified. Hosted dispatch stays disabled.

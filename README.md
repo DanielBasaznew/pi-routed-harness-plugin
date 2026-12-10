@@ -75,3 +75,13 @@ ROUTED_HARNESS_ENGINE=weighted bash scripts/live-probe.sh
 The probe maps A to the illustrative frontier tier and B to economy for recommendation evidence. These labels carry no pricing claim. Both engines send their recommendations to the same [shadow policy gate](POLICY.md) and still exercise the original A-to-B probe. Omitting `ROUTED_HARNESS_ENGINE` runs the original probe without recommendations or policy decisions.
 
 The probe trace also records task IDs, scope observations, stay and proposed estimates, latency estimates, and budget reconciliation. The default policy intentionally has no approved models or provider rate cards. Unknown costs appear as null. See [POLICY.md](POLICY.md) for rate-card inputs and enforcement rules.
+
+## Step 6 fresh-context delegation
+
+In an idle Pi extension session, use `/delegate` to evaluate a JSON subtask specification:
+
+```text
+/delegate {"reason":"summarize a note","instructions":"Return a one-sentence summary.","context":"","files":[{"path":"docs/note.md","content":"Example note text."}],"maxOutputTokens":128,"timeoutMs":5000}
+```
+
+Select `rules` or `weighted` before starting Pi. The command traces a fresh-context plan and its policy decision. Hosted child dispatch is disabled. File entries are caller-supplied snapshots of approved content. The child has zero tools and receives only the explicit spec. The command does not insert child text or snapshot content into the parent conversation. See [DESIGN.md](DESIGN.md) for the execution and accounting boundaries.

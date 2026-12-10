@@ -8,6 +8,7 @@ import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecisio
 import { buildRoutingContext } from "./routing-context.ts";
 import { compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget, type CacheState, type CallIdentity } from "./cost.ts";
 import { ScopeTracker } from "./scope.ts";
+import { parseSubtask, planSubtask, runBoundedChild } from "./subtask.ts";
 
 type ModelRef = { provider: string; id: string };
 const rule = "temporary-tool-follow-up-v1";
@@ -177,6 +178,59 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     cache = "unobserved_call";
     write({ type: "call_unobserved", ...pending.call, reconciliation, budgetAfter: budget.snapshot(ceiling) });
     pending = undefined;
+  });
+
+  pi.registerCommand("delegate", {
+    description: "Evaluate a bounded, fresh-context subtask from a JSON specification",
+    async handler(args, ctx) {
+      const parentTaskId = taskId;
+      const parentBudget = budget;
+      const subtaskId = randomUUID();
+      const base = { type: "subtask", parentTaskId, subtaskId, delegationReason: "operator_requested" };
+      let spec;
+      try {
+        spec = parseSubtask(JSON.parse(args));
+      } catch {
+        spec = null;
+      }
+      if (!spec || !ctx.isIdle()) {
+        write({ ...base, status: spec ? "parent_busy" : "invalid_spec" });
+        if (ctx.hasUI) ctx.ui.notify("Delegation requires an idle parent and a valid JSON specification.", "warning");
+        return;
+      }
+      const candidates = (configState.config?.models ?? []).flatMap((entry) => {
+        const physical = ctx.modelRegistry.find(entry.provider, entry.id);
+        if (!physical || physical.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(physical)) return [];
+        return [{ physical, thinkingLevels: getSupportedThinkingLevels(physical),
+          rates: rates.get(`${physical.provider}/${physical.id}`) }];
+      });
+      const budgetBefore = parentBudget.snapshot(ceiling);
+      const plan = planSubtask(spec, { engine, configState, candidates, scope: scope.snapshot(), budget: budgetBefore,
+        latency: (model, thinking) => latency.estimate({ model, thinking }) });
+      const latencyLimit = configState.config?.latencyTargetMs;
+      const executionSpec = { ...spec, timeoutMs: Math.min(spec.timeoutMs, Math.floor(latencyLimit ?? spec.timeoutMs)) };
+      const fresh = { parentMessagesCopied: 0, userMessages: plan.context.messages.length,
+        snapshots: spec.files.length, tools: [], maxOutputTokens: spec.maxOutputTokens, timeoutMs: executionSpec.timeoutMs };
+      const trace = { ...base, fresh, policy: plan.policy, selected: plan.policy.approved };
+      const approved = plan.policy.approved;
+      const candidate = approved && candidates.find(({ physical }) =>
+        physical.provider === approved.model.provider && physical.id === approved.model.id);
+      const bound = candidate && plan.policy.evidence.preDispatch.find(({ model }) =>
+        model === `${candidate.physical.provider}/${candidate.physical.id}`)?.assessment?.economics.proposed?.modeledColdCostUsd;
+      if (!plan.policy.dispatchReady || !approved || !candidate || !candidate.rates || ceiling === null
+        || latencyLimit == null || executionSpec.timeoutMs < 1 || bound === undefined) {
+        write({ ...trace, status: "dispatch_blocked", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
+        if (ctx.hasUI) ctx.ui.notify("Subtask evaluated. Child dispatch is disabled or policy prerequisites are missing.", "warning");
+        return;
+      }
+      const { text, ...outcome } = await runBoundedChild({
+        spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
+        ceilingUsd: ceiling, upperBoundUsd: bound, signal: ctx.signal,
+        stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
+      });
+      write({ ...trace, ...outcome });
+      if (ctx.hasUI) ctx.ui.notify(text ?? `Subtask ended with status ${outcome.status}.`, text ? "info" : "warning");
+    },
   });
 
   pi.registerVirtualModel({
