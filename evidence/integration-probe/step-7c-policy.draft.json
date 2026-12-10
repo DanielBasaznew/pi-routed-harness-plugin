@@ -1,0 +1,48 @@
+{
+  "version": "0.3.0",
+  "models": [
+    { "provider": "openai-codex", "id": "gpt-6.2-sol", "tier": "frontier" },
+    { "provider": "google", "id": "gemini-3.5-flash-lite", "tier": "economy" }
+  ],
+  "minimumTier": "economy",
+  "sensitive": {
+    "pathPrefixes": ["payments", "auth"],
+    "minimumTier": "frontier",
+    "minimumThinking": "medium"
+  },
+  "allowModelSwitches": true,
+  "taskCostCeilingUsd": null,
+  "referenceCostCeilingUsd": 7.4,
+  "latencyTargetMs": null,
+  "rateCards": [
+    {
+      "model": "openai-codex/gpt-6.2-sol",
+      "source": "OpenAI Standard API reference, 2026-12-10",
+      "billingBasis": "published_reference_usd",
+      "input": 2,
+      "output": 10,
+      "cacheRead": 0.1,
+      "cacheWrite": 5,
+      "upperInput": 10,
+      "upperOutput": 15,
+      "cacheMode": "none",
+      "ttlMs": 0,
+      "outputTokens": 512
+    },
+    {
+      "model": "google/gemini-3.5-flash-lite",
+      "source": "Gemini Developer API Standard reference, 2026-12-10",
+      "billingBasis": "published_reference_usd",
+      "input": 0.3,
+      "output": 2.5,
+      "cacheRead": 0.03,
+      "cacheWrite": 0,
+      "upperInput": 0.3,
+      "upperOutput": 2.5,
+      "cacheMode": "none",
+      "ttlMs": 0,
+      "outputTokens": 512
+    }
+  ],
+  "latencyBaselines": []
+}
