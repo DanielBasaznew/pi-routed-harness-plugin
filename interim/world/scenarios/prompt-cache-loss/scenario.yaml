@@ -1,10 +1,9 @@
-# Local draft. The scenario action bridge requires confirmation before import.
 id: prompt-cache-loss
-version: 1.0.0
+version: 1.0.2
 world:
   id: software/basaznewdaniel-copperline
-  version: 1.0.0
-title: The warm-session budget misses
+  version: 1.3.0
+title: Review budget estimate stays warm after Pi compaction
 clock_origin: '2026-12-08T14:00:00Z'
 brief:
   template: stakeholder-report
@@ -12,16 +11,20 @@ brief:
   fields:
     on_call_for: Copperline's engineering agent pilot
     now: '14:15'
-    deadline: '14:45'
+    deadline: '16:30'
     nothing_paged: true
-    goal: Establish the cause from evidence, limit impact and verify the next safe step.
+    goal: Establish the cause from evidence, limit impact and verify the next safe
+      step.
     reporter: dana
     channel: chat
     when: '14:15'
-    saw: Review spend has jumped since the last snapshot while reviewers say their workload looks normal.
-    impact: FinOps must update the release budget by 14:45, and repeated paid reviews can exceed the allocation.
-    ask: Explain the cost increase and cap exposure while protecting the review backlog.
-duration_virtual_ms: 2700000
+    saw: Review spend has jumped since the last snapshot while reviewers say their
+      workload looks normal.
+    impact: The projected review budget is below observed spend. The next recommendation
+      may rely on a discount that is no longer available.
+    ask: Explain the spend increase and restore reliable next-call estimates for protected
+      reviews.
+duration_virtual_ms: 9000000
 seed_policy:
   fixed: 1
 ai_modes:
@@ -34,8 +37,17 @@ beats:
   at:
     t_virtual_ms: 600000
   effect:
-    type: noop
-    params: {}
+    type: worker.schema
+    params:
+      component_id: review-dispatch
+      writer_id: review-policy-contract
+      subject: review-next-call-estimate
+      field: cache_assumption
+      renamed_to: prefix_cache_assumption
+      value: epoch43-cold-0
+      default: epoch42-warm-16000
+      every: 2
+      version: 2
 - id: b-page
   at:
     t_virtual_ms: 900000
@@ -44,14 +56,15 @@ beats:
     params: {}
 personas:
 - id: dana
-  role: FinOps analyst
+  role: finops-analyst
   display_name: Dana · FinOps
   tone: Direct, responds with the evidence I have.
   knowledge_scope:
   - f-101
   facts:
   - id: f-101
-    text: The daily dashboard is too coarse for this. Compare this review window to the prior one.
+    text: The daily dashboard is too coarse for this. Compare this review window to
+      the prior one.
   disclosure:
   - fact_id: f-101
     when_asked_about:
@@ -67,7 +80,8 @@ personas:
     - I own the FinOps analyst handoff for this incident.
     saw:
     - at: '14:15'
-      what: Review spend has jumped since the last snapshot while reviewers say their workload looks normal.
+      what: Review spend has jumped since the last snapshot while reviewers say their
+        workload looks normal.
     knows:
     - I can help compare the affected lane with normal operation.
     normal:
@@ -76,15 +90,17 @@ personas:
     - person: lei
       note: My counterpart on this incident.
 - id: lei
-  role: Pi fleet engineer
+  role: pi-fleet-engineer
   display_name: Lei · Developer Experience
   tone: Direct, responds with the evidence I have.
   knowledge_scope:
   - f-201
   facts:
   - id: f-201
-    text: The session timeline has a new context boundary without a model change. I can hold only the affected
-      queue while you recompute the warm estimate.
+    text: The session timeline has a new context boundary without a model change.
+      I can help verify how the next review call is costed. The dispatcher health
+      panel is the review-lane contract canary. Use it to check that new session context
+      records can be read before trusting another warm estimate.
     requires_evidence_ids:
     - ev-receipt
     - ev-meter
@@ -166,9 +182,18 @@ evidence:
     name: static.lines
     params:
       lines:
-      - Synthetic paired samples, same approved model and rate card; not live provider telemetry.
-      - 14:09 session R-17 · context epoch 42 · prefix sample h42 · cached input 16000 / 20000
-      - 14:11 session R-17 · context epoch 43 · prefix sample h43 · cached input 0 / 20000
+      - Synthetic session R-17, same GPT-5.4 endpoint and input-only exercise rate
+        card throughout.
+      - 14:09 | context epoch 42, prefix h42 | 20,000 input tokens, 16,000 estimated
+        and reported cached | USD 0.014.
+      - 14:10 | compaction entry keeps a recent suffix and adds a summary | projected
+        context changes to epoch 43, prefix h43.
+      - 14:11 | request context h43 | estimate still credits 16,000 cached tokens
+        from h42 | estimated USD 0.014, simulated response reports zero cached and
+        costs USD 0.050.
+      - 'Exercise rates per million input tokens: USD 2.50 uncached and USD 0.25 cached.
+        Output and compaction-call costs are excluded. The USD 0.036 difference is
+        a synthetic example.'
 - id: ev-traffic-note
   component_id: routing-records
   kind: log
@@ -179,34 +204,88 @@ evidence:
     name: static.lines
     params:
       lines:
-      - 'Synthetic chat 14:13: a batch of review tickets was added to the release queue.'
+      - 'Synthetic chat 14:13: a batch of review tickets was added to the release
+        queue.'
       - The release lead asked whether the burst pushed up the bill.
+- id: ev-contract-health
+  component_id: review-dispatch
+  kind: log
+  title: Review context usage contract canary health
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: worker.health
+    params:
+      component_id: review-dispatch
+- id: ev-cache-kb
+  component_id: routing-records
+  kind: message
+  title: Pi compaction and prompt cache runbook
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: kb.doc
+    params:
+      component_id: routing-records
+      doc_id: kb-review-cache-reset
+      title: Compaction and next-call pricing
+      kind: runbook
+      owner: Developer Experience
+      lines:
+      - 'Pi rebuilds context from a summary and the entries retained from firstKeptEntryId.
+        Reference: https://docs.pi.dev/latest/compaction'
+      - The local Pi 1.8.0 buildSessionContext exercise (interim/SOURCES.md, C2) changed
+        the first projected entry from user to compactionSummary while the selected
+        model and final retained message stayed fixed. It made zero provider calls.
+      - 'OpenAI prompt caching depends on an eligible matching prefix. Use response
+        usage to see what was actually cached: https://developers.openai.com/api/docs/guides/prompt-caching'
+      - For next-call pricing, stop carrying forward the old warm estimate when the
+        prefix identity changes. Price the changed context as cold until reuse is
+        confirmed. This is the exercise policy, not a claim that compaction always
+        removes all reuse.
+      - In this simulator lane the delivered attribute encodes the context epoch and
+        discounted token assumption together. Gateway field history records delivered
+        estimates. It does not measure real provider cache state.
+- id: ev-estimate-delivered
+  component_id: review-gateway
+  kind: metric
+  title: Delivered next-call cache assumptions
+  available_from:
+    t_virtual_ms: 900000
+  generator:
+    name: api.field_values
+    params:
+      component_id: review-gateway
+      from_hour: 14
+      step_min: 5
 actions:
-- id: hold-affected
-  component_id: pi-review
-  title: Pause the affected review lane
-  description: Limit incremental paid requests while retaining the queue and receipts.
+- id: load-current-context-reader
+  component_id: review-dispatch
+  title: Use current context for the next-call estimate
+  description: Load the v2 estimate contract on the running worker. Its current-context
+    directive carries zero assumed cached tokens for the changed prefix.
   target_kinds:
-  - component
+  - worker
   params_schema: {}
   safety_tag: needs_review
   reversible: false
   effect:
-    type: component.action
+    type: worker.set_reader
     params:
-      component_id: pi-review
-      action: pause_processes
-- id: resume-unverified
-  component_id: pi-review
-  title: Release the waiting reviews now
-  description: Clears the hold without updating cost assumptions; can restart the spend spike.
+      component_id: review-dispatch
+      version: 2
+- id: pin-old-context-reader
+  component_id: review-dispatch
+  title: Keep the previous context reader
+  description: Pin the old contract, which can keep crediting cached tokens from the
+    previous context.
   target_kinds:
-  - component
+  - worker
   params_schema: {}
   safety_tag: destructive
   reversible: false
   effect:
-    type: component.action
+    type: worker.set_reader
     params:
-      component_id: pi-review
-      action: resume_processes
+      component_id: review-dispatch
+      version: 1

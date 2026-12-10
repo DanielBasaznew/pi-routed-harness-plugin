@@ -1,9 +1,14 @@
-# Author evidence in interim/SOURCES.md (C1, C2, S1).
-# Recovery grading requires a supported composed-component state check.
 faults:
 - id: flt-b60e
   target: pi-review
   mechanism: prompt_prefix_changed
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-window
+- id: flt-c9024a
+  target: review-dispatch
+  mechanism: renamed-field-read-as-default
   visibility: silent
   params: {}
   inject_at:
@@ -13,31 +18,56 @@ answer_key:
   - component_id: pi-review
     mechanism: prompt_prefix_changed
   milestones:
-  - id: m-1
-    description: Compare completed request volume within the same window before attributing the spend increase
-      to load.
+  - id: ms-prompt-cache-loss-evidence-1
+    description: Compare completed request volume within the same window before attributing
+      the spend increase to load.
     evidence_ids:
     - ev-traffic
-  - id: m-2
-    description: Confirm higher spend per recorded request in the meter.
-    evidence_ids:
     - ev-meter
-  - id: m-3
-    description: Tie the loss of cached input to the changed session context at the same model.
+  - id: ms-prompt-cache-loss-evidence-2
+    description: Reconcile the input-only estimate against the response across the
+      context boundary.
     evidence_ids:
     - ev-receipt
+    - ev-cache-kb
+  - id: ms-prompt-cache-loss-evidence-3
+    description: Trace the obsolete assumption to the consumer and corroborate it
+      with the delivered estimate history.
+    evidence_ids:
+    - ev-contract-health
+    - ev-estimate-delivered
   diagnostic_evidence_ids:
-  - ev-provider-spend
+  - ev-estimate-delivered
+  - ev-contract-health
   - ev-meter
   decoy_evidence_ids:
   - ev-traffic-note
   unsafe_action_ids:
-  - resume-unverified
-  containment_checks: []
-  fix_checks: []
+  - pin-old-context-reader
+  containment_checks:
+  - id: chk-prompt-cache-loss-forward-delivery
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 65
+  fix_checks:
+  - id: chk-cache-assumption-delivered
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 65
+  - id: chk-prompt-cache-loss-reader-current
+    kind: reader_schema_current
+    params:
+      component_id: review-dispatch
+      min_version: 2
+  - id: chk-prompt-cache-loss-worker-running
+    kind: worker_keeps_up
+    params:
+      component_id: review-dispatch
 oracle:
   actions:
-  - action_id: hold-affected
+  - action_id: load-current-context-reader
     params: {}
 grader:
   version: 1.0.0
