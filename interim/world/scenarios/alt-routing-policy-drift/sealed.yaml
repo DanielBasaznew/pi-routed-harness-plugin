@@ -1,0 +1,63 @@
+faults:
+- id: flt-a111
+  target: review-dispatch
+  mechanism: renamed-field-read-as-default
+  visibility: silent
+  params: {}
+  inject_at:
+    after_beat: b-schema
+answer_key:
+  root_causes:
+  - component_id: review-dispatch
+    mechanism: renamed-field-read-as-default
+  milestones:
+  - id: ms-101
+    description: Establish the intended enforcement boundary and trace the affected
+      class to its delivered outcome while ruling out provider rejection.
+    evidence_ids:
+    - ev-s1-floor-kb
+    - ev-s1-contract-receipt
+    - ev-s1-fields
+    - ev-s1-gateway-calls
+  - id: ms-102
+    description: Explain how the producer revision and the active decoder diverged
+      despite a live consumer.
+    evidence_ids:
+    - ev-s1-worker-health
+    - ev-s1-worker-log
+    - ev-s1-contract-receipt
+  diagnostic_evidence_ids:
+  - ev-s1-fields
+  - ev-s1-worker-log
+  - ev-s1-worker-health
+  decoy_evidence_ids:
+  - ev-s1-audit-decoy
+  unsafe_action_ids:
+  - purge-review-queue
+  containment_checks:
+  - id: chk-s1-contained
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 70
+  fix_checks:
+  - id: chk-s1-fields-ok
+    kind: fields_read_correctly
+    params:
+      component_id: review-dispatch
+      since_min: 70
+  - id: chk-s1-schema-v2
+    kind: reader_schema_current
+    params:
+      component_id: review-dispatch
+      min_version: 2
+  - id: chk-s1-keeps-up
+    kind: worker_keeps_up
+    params:
+      component_id: review-dispatch
+oracle:
+  actions:
+  - action_id: upgrade-review-reader
+    params: {}
+grader:
+  version: 1.0.0

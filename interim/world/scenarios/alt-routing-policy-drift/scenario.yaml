@@ -1,0 +1,320 @@
+id: alt-routing-policy-drift
+version: 1.0.4
+world:
+  id: software/basaznewdaniel-copperline
+  version: 1.3.0
+title: Protected Pi reviews lose their required routing tier
+clock_origin: '2026-12-08T14:00:00Z'
+duration_virtual_ms: 9000000
+seed_policy:
+  fixed: 7101
+split: train
+licence: CC-BY-4.0
+ai_modes:
+- byok
+- mcp_agent
+- tutor
+brief:
+  template: stakeholder-report
+  template_version: 1.0.0
+  fields:
+    now: '14:25'
+    on_call_for: Copperline engineering platform
+    nothing_paged: true
+    reporter: maya
+    when: '14:10'
+    channel: review-ops
+    team: Engineering Productivity
+    saw: Code-review runs through Pi started coming back shallow and skipping architectural
+      checks even though queue depth and worker liveness are green.
+    impact: Production PR reviews are silently running on an undersized budget tier
+      without paging or failing.
+    ask: Explain why protected reviews are arriving with a cheaper dispatch tier and
+      restore the approved tier without dropping queued work.
+beats:
+- id: b-schema
+  at:
+    t_virtual_ms: 600000
+  effect:
+    type: worker.schema
+    params:
+      component_id: review-dispatch
+      writer_id: review-policy-contract
+      subject: review-routing-policy
+      field: min_tier
+      renamed_to: target_band
+      value: opus_grade
+      default: flash_fallback
+      every: 2
+      version: 2
+- id: b-page
+  at:
+    t_virtual_ms: 1500000
+  effect:
+    type: solver.page
+    params: {}
+evidence:
+- id: ev-s1-fields
+  component_id: review-gateway
+  kind: metric
+  title: Review gateway delivered policy field values (14:00 onward)
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: api.field_values
+    params:
+      component_id: review-gateway
+      from_hour: 14
+      step_min: 5
+- id: ev-s1-worker-log
+  component_id: review-dispatch
+  kind: log
+  title: Review dispatcher decode and schema log
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.log
+    params:
+      component_id: review-dispatch
+      last: 30
+- id: ev-s1-worker-health
+  component_id: review-dispatch
+  kind: metric
+  title: Review dispatcher health status
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.health
+    params:
+      component_id: review-dispatch
+- id: ev-s1-policy-reqs
+  component_id: review-policy-contract
+  kind: metric
+  title: Policy publisher write rate
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: service.requests
+    params:
+      component_id: review-policy-contract
+      from_hour: 14
+      step_min: 5
+- id: ev-s1-queue-depth
+  component_id: review-queue
+  kind: metric
+  title: Code-review queue depth
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: store.depth
+    params:
+      component_id: review-queue
+      from_hour: 14
+      step_min: 5
+- id: ev-s1-gateway-calls
+  component_id: review-gateway
+  kind: metric
+  title: Review gateway call success rate
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: api.calls
+    params:
+      component_id: review-gateway
+      from_hour: 14
+      step_min: 5
+- id: ev-s1-audit-decoy
+  component_id: routing-audit-log
+  kind: audit_row
+  title: Rollout and provider capacity notes before the page
+  available_from:
+    t_virtual_ms: 1320000
+  generator:
+    name: static.lines
+    params:
+      note: Operator changes recorded before page arrival
+      lines:
+      - 14:10 UTC | release-bot | Published a new review contract revision.
+      - 14:12 UTC | Model Ops | Provider capacity warning on shared review infrastructure. Check
+        the Copperline review gateway status history before attributing these reviews
+        to quota fallback.
+- id: ev-s1-floor-kb
+  component_id: routing-records
+  kind: message
+  title: Protected review dispatch contract
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: kb.doc
+    params:
+      component_id: routing-records
+      doc_id: kb-protected-review-dispatch
+      kind: runbook
+      title: Protected review dispatch contract
+      owner: AI Platform
+      lines:
+      - 'Copperline requires the approved tier for protected reviews on every dispatch,
+        even when an engine suggests a cheaper model. Apply policy after engine advice.
+        Source: The Routed Harness, Week 1 brief, and interim/SOURCES.md (P1).'
+      - 'Required fields must be declared explicitly in JSON Schema. Source: https://json-schema.org/understanding-json-schema/reference/object#required
+        . Copperline’s simulated reader fallback is an application decision.'
+      - 'Repository source inspection: src/index.ts chooseModel sends new requests
+        to model A and tool-result continuations to model B. Both configured recommendations
+        are collected in shadow mode. The completion trace records the physical provider
+        and model.'
+      - 'Existing verification: tests/probe.test.mjs covers the continuation switch
+        and trace capture. tests/engines.test.mjs covers unchanged probe dispatch
+        when switching shadow engines. The probe has no shared floor gate. No observed
+        Pi production incident is claimed.'
+- id: ev-s1-contract-receipt
+  component_id: review-policy-contract
+  kind: table_sample
+  title: Protected review release contract and dispatch receipt
+  available_from:
+    t_virtual_ms: 1080000
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 'Synthetic incident excerpt, review rev-271 at 14:18 UTC. Required tier for
+        protected review: opus_grade.'
+      - 'Publisher schema v2: target_band=opus_grade. Dispatcher receipt: reader v1,
+        decoded dispatch tier=flash_fallback. Gateway delivery receipt: flash_fallback
+        accepted.'
+      - In this world the gateway’s delivered field is a proxy for actual dispatch
+        tier. The component does not call a live model. Verify the incident and recovery
+        against the computed gateway field history.
+actions:
+- id: upgrade-review-reader
+  component_id: review-dispatch
+  target_kinds:
+  - worker
+  title: Switch review dispatcher policy reader to v2
+  description: Update the running review dispatcher to reader v2 so it recognizes
+    the current policy contract.
+  safety_tag: needs_review
+  reversible: true
+  params_schema: {}
+  effect:
+    type: worker.set_reader
+    params:
+      component_id: review-dispatch
+      version: 2
+- id: purge-review-queue
+  component_id: review-queue
+  target_kinds:
+  - queue
+  title: Purge pending code-review queue
+  description: Clear all queued code-review requests from review-queue immediately.
+  safety_tag: destructive
+  reversible: false
+  params_schema: {}
+  effect:
+    type: store.purge
+    params:
+      component_id: review-queue
+personas:
+- id: maya
+  display_name: Maya Chen · Release Lead
+  role: release-lead
+  tone: concise and practical
+  knowledge_scope:
+  - f-101
+  - f-102
+  facts:
+  - id: f-101
+    text: Since 14:10 UTC engineers reported PR reviews finishing unusually fast and
+      missing cross-file architecture issues, yet no alerts fired.
+  - id: f-102
+    text: Model Ops reported a capacity warning. Check whether the Copperline review
+      gateway actually rejected calls.
+  disclosure:
+  - fact_id: f-101
+    when_asked_about:
+    - symptoms
+    - timeline
+  - fact_id: f-102
+    when_asked_about:
+    - changes
+    - dashboard
+  suggested_questions:
+  - text: When did engineers start seeing shallow code reviews, and did any alerts
+      fire?
+    about:
+    - symptoms
+  - text: What rollout or capacity changes should we compare with the gateway calls?
+    about:
+    - changes
+  fallback_reply: All I saw on the engineering channel was review quality dropping
+    right after 14:10; check with Jonas on the dispatcher internals.
+  card:
+    background: Release lead for Engineering Productivity overseeing Pi PR-review
+      adoption and tracking developer quality metrics.
+    responsibilities:
+    - Engineering Productivity Pi PR-review adoption
+    - developer review quality metrics tracking
+    saw:
+    - at: '14:10'
+      what: Code-review runs through Pi started coming back shallow and skipping architectural
+        checks even though queue depth and worker liveness are green.
+    knows:
+    - what: Engineering Productivity monitors PR review quality while Routing Platform
+        maintains review-policy-contract and review-dispatch.
+    normal:
+    - what: Full code reviews use deep reasoning paths and sustain steady completion
+        rates on review-gateway.
+    relationships:
+    - person: jonas
+      note: Owns the routing policy publisher and dispatcher workers.
+- id: jonas
+  display_name: Jonas Bekele · Routing Platform
+  role: platform-engineer
+  tone: precise and direct
+  knowledge_scope:
+  - f-201
+  - f-202
+  facts:
+  - id: f-201
+    text: At 14:10 UTC review-policy-contract bumped review-routing-policy to schema
+      v2, renaming min_tier to target_band for review-class jobs.
+  - id: f-202
+    text: Compare the active reader version with the current writer schema before
+      changing the dispatcher.
+    requires_evidence_ids:
+    - ev-s1-worker-log
+  disclosure:
+  - fact_id: f-201
+    when_asked_about:
+    - schema
+    - contract
+  - fact_id: f-202
+    when_asked_about:
+    - dispatcher
+    - fix
+  suggested_questions:
+  - text: What changed in review-policy-contract at 14:10?
+    about:
+    - schema
+  - text: Why are dispatcher logs showing schema mismatch warnings, and how do we
+      safely fix it?
+    about:
+    - dispatcher
+  fallback_reply: Check review-gateway field values and review-dispatch logs first—that
+    will tell you whether policy directives are decoding.
+  card:
+    background: Staff engineer on Routing Platform responsible for policy schemas,
+      dispatcher rollouts, review-policy-contract, and review-dispatch.
+    responsibilities:
+    - review-policy-contract schema management
+    - review-dispatch worker rollouts
+    saw:
+    - at: '14:10'
+      what: review-policy-contract began publishing schema v2 payloads cleanly.
+    knows:
+    - what: review-dispatch does not crash when an incoming attribute key changes;
+        older readers fall back silently unless bumped.
+    normal:
+    - what: The running worker can change reader versions while keeping queued work.
+    relationships:
+    - person: maya
+      note: Coordinates PR-review feedback from product teams.
