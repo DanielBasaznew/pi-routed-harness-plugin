@@ -43,6 +43,7 @@ export interface PolicyInput {
   recommendation: Recommendation | null;
   reason: RoutingContext["reason"];
   previousModel: ModelRef | null;
+  previousThinkingLevel?: ModelThinkingLevel | null;
   /** Complete workspace-relative scope supplied by a trusted caller. Null means unknown. */
   trustedPaths: readonly string[] | null;
   tools: RoutingContext["tools"];
@@ -69,10 +70,12 @@ export interface PolicyDecision {
     minimumTier: Tier | null;
     minimumThinking: ModelThinkingLevel | null;
     previousModel: ModelRef | null;
+    previousThinkingLevel: ModelThinkingLevel | null;
     tools: RoutingContext["tools"];
     scopeObservations: PolicyInput["observedScope"] | null;
     preDispatch: {
       model: string;
+      thinkingLevel?: ModelThinkingLevel;
       assessment: PreDispatchEvidence | null;
       rejectedBy: string[];
       compatibility?: ProviderHistoryCompatibility;
@@ -171,9 +174,10 @@ export function parsePolicy(value: unknown): PolicyConfigState {
 export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   const { config, error } = input.configState;
   const { recommendation, previousModel, tools, trustedPaths } = input;
+  const previousThinking = isThinking(input.previousThinkingLevel) ? input.previousThinkingLevel : null;
   const rules: string[] = [];
   const evidence: PolicyDecision["evidence"] = {
-    scope: "unknown", minimumTier: null, minimumThinking: null, previousModel, tools,
+    scope: "unknown", minimumTier: null, minimumThinking: null, previousModel, previousThinkingLevel: previousThinking, tools,
     scopeObservations: input.observedScope ?? null, preDispatch: [],
   };
   const base = { mode: input.enforce ? "active" : "shadow", dispatchReady: false, policyVersion: config?.version ?? null,
@@ -211,8 +215,22 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     if (tierRank[config.sensitive.minimumTier] > tierRank[minimumTier]) minimumTier = config.sensitive.minimumTier;
     minimumThinking = config.sensitive.minimumThinking;
   }
-  if (!pin && (tools.failedTestCommands > 0 || tools.repeatedFailures > 0)) {
+  const preEditRepro = tools.preEditReproductionFailures ?? 0;
+  const postEditFailure = tools.postEditRepairFailures ?? 0;
+  const repeatedNoProgress = tools.repeatedFailuresWithoutProgress ?? 0;
+  const regressions = tools.regressionFailures ?? 0;
+  const envFailures = tools.environmentFailures ?? 0;
+  const escalationFailure = tools.failedTestCommands > 0
+    || tools.repeatedFailures > 0
+    || postEditFailure > 0
+    || repeatedNoProgress > 0
+    || regressions > 0;
+  if (envFailures > 0) rules.push("environment_failure_observed");
+  if (preEditRepro > 0 && !escalationFailure) rules.push("pre_edit_reproduction_deferred");
+  if (!pin && escalationFailure) {
     rules.push("failure_escalation");
+    if (regressions > 0) rules.push("regression_detected");
+    if (repeatedNoProgress > 0 || tools.repeatedFailures > 0) rules.push("repeated_no_progress");
     minimumTier = "frontier";
   }
   const previousKey = previousModel ? modelKey(previousModel) : null;
@@ -222,7 +240,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   const previous = config.models.find((model) => modelKey(model) === previousKey);
   if (!pin && input.reason !== "user" && previous?.tier === "frontier") {
     const escalated = input.frontierEscalated ?? true;
-    if (tools.recoveredTestCommands > 0 && tools.openFailures === 0) {
+    if (tools.recoveredTestCommands > 0 && tools.openFailures === 0 && preEditRepro === 0) {
       rules.push("recovery_observed");
     } else if (input.enforce?.codingTask && (input.resolvedCodingScope || !escalated)
       && evidence.scope === "ordinary" && tools.openFailures === 0) {
@@ -258,7 +276,10 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     Number(b.model.tier === recommendation.tier) - Number(a.model.tier === recommendation.tier)
     || Number(modelKey(b.model) === previousKey) - Number(modelKey(a.model) === previousKey));
   const incompatibleReasons: string[] = [];
-  const checked = ranked.map((choice) => {
+  const hasRequiredRates = (model: string | null) => config.rateCards.some((card) =>
+    card.model === model && card.billingBasis === basis
+    && (!(referenceCosts || input.enforce?.codingTask) || (card.upperInput !== undefined && card.upperOutput !== undefined)));
+  function checkChoice(choice: { model: PolicyModel; thinkingLevel: ModelThinkingLevel }, modelSwitch: boolean) {
     const key = modelKey(choice.model);
     const assessment = input.assess?.(choice.model, choice.thinkingLevel) ?? null;
     const rejectedBy: string[] = [];
@@ -267,18 +288,14 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
       rejectedBy.push(compatibility.code);
       incompatibleReasons.push(`${key}: ${compatibility.reason}`);
     }
-    const switching = previousKey !== null && key !== previousKey;
     const savings = assessment?.economics.netSavingsUsd;
-    const hasRequiredRates = (model: string | null) => config.rateCards.some((card) =>
-      card.model === model && card.billingBasis === basis
-      && (!(referenceCosts || input.enforce?.codingTask) || (card.upperInput !== undefined && card.upperOutput !== undefined)));
     if (input.enforce && !hasRequiredRates(key)) {
       rejectedBy.push(referenceCosts ? "published_reference_required" : "verified_billing_required");
     }
-    if (input.enforce && switching && !hasRequiredRates(previousKey)) {
+    if (input.enforce && modelSwitch && !hasRequiredRates(previousKey)) {
       rejectedBy.push(referenceCosts ? "published_stay_reference_required" : "verified_stay_billing_required");
     }
-    if (switching && (typeof savings !== "number" || !Number.isFinite(savings))) rejectedBy.push("switch_cost_unknown");
+    if (modelSwitch && (typeof savings !== "number" || !Number.isFinite(savings))) rejectedBy.push("switch_cost_unknown");
     if (ceiling !== null) {
       const budget = assessment?.budget;
       const spent = referenceCosts ? budget?.referenceEstimatedUsd : budget?.knownAccountingUsd;
@@ -294,9 +311,13 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
       if (typeof latency !== "number" || !Number.isFinite(latency) || latency < 0) rejectedBy.push("latency_unknown");
       else if (latency > config.latencyTargetMs) rejectedBy.push("latency_exceeded");
     }
-    evidence.preDispatch.push({ model: key, assessment, rejectedBy, ...(compatibility ? { compatibility } : {}) });
-    return { choice, key, savings, rejectedBy };
-  });
+    evidence.preDispatch.push({
+      model: key, thinkingLevel: choice.thinkingLevel, assessment, rejectedBy,
+      ...(compatibility ? { compatibility } : {}),
+    });
+    return { choice, key, savings, assessment, rejectedBy };
+  }
+  const checked = ranked.map((choice) => checkChoice(choice, previousKey !== null && modelKey(choice.model) !== previousKey));
   if (incompatibleReasons.length) rules.push("provider_history_incompatible");
   let chosen = checked.find((entry) => !entry.rejectedBy.length);
   if (!chosen) {
@@ -311,6 +332,24 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
       rules.push("stay_cheaper_or_equal");
     } else {
       rules.push(stay ? "switch_expected_savings" : "switch_required_by_constraints");
+    }
+  }
+  // Retain warm (model, thinkingLevel) when a discretionary effort reduction would lose reuse without positive net savings.
+  const stayEconomics = chosen.assessment?.economics.stay;
+  const warmStay = Boolean(stayEconomics && stayEconomics.tokens.cacheRead > 0);
+  if (!pin && previousKey !== null && chosen.key === previousKey && previousThinking !== null && !escalationFailure
+    && levels.indexOf(chosen.choice.thinkingLevel) < levels.indexOf(previousThinking)
+    && warmStay && typeof chosen.savings === "number" && Number.isFinite(chosen.savings) && chosen.savings <= 0) {
+    const runtime = available.get(previousKey);
+    const stayEffortEligible = Boolean(runtime?.thinkingLevels.includes(previousThinking)
+      && levels.indexOf(previousThinking) >= levels.indexOf(minimumThinking));
+    if (stayEffortEligible) {
+      const warmCandidate = checkChoice({ model: chosen.choice.model, thinkingLevel: previousThinking }, false);
+      if (!warmCandidate.rejectedBy.length) {
+        chosen.rejectedBy.push("stay_cheaper_or_equal");
+        chosen = warmCandidate;
+        if (!rules.includes("stay_cheaper_or_equal")) rules.push("stay_cheaper_or_equal");
+      }
     }
   }
   const approved = chosen.choice;
