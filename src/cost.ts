@@ -165,19 +165,20 @@ export class TaskBudget {
     return this.reconcile(usage, rates, uncertain);
   }
 
-  snapshot(ceilingUsd: number | null) {
+  snapshot(ceilingUsd: number | null, reference = false) {
     const knownAccountingUsd = this.providerUsd + this.estimatedUsd;
+    const spentUsd = reference ? this.referenceUsd : knownAccountingUsd;
     const reservedUsd = [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0);
     return { ceilingUsd, knownAccountingUsd, providerReportedUsd: this.providerUsd, rateCardEstimatedUsd: this.estimatedUsd,
       referenceEstimatedUsd: this.referenceUsd,
       unknownCalls: this.unknownCalls, reservedUsd, pendingCalls: this.pendingRequests.size, journalFailed: this.journalFailed,
       remainingUsd: ceilingUsd === null || this.unknownCalls || this.pendingRequests.size || this.journalFailed
-        ? null : ceilingUsd - knownAccountingUsd - reservedUsd,
+        ? null : ceilingUsd - spentUsd - reservedUsd,
       tokens: { ...this.tokens } };
   }
 
-  reserveChild(id: string, upperBoundUsd: number, ceilingUsd: number): boolean {
-    const remaining = this.snapshot(ceilingUsd).remainingUsd;
+  reserveChild(id: string, upperBoundUsd: number, ceilingUsd: number, reference = false): boolean {
+    const remaining = this.snapshot(ceilingUsd, reference).remainingUsd;
     if (this.reservations.has(id) || this.settledChildren.has(id) || remaining === null
       || !Number.isFinite(remaining) || !Number.isFinite(upperBoundUsd) || upperBoundUsd < 0 || upperBoundUsd > remaining) return false;
     this.reservations.set(id, upperBoundUsd);

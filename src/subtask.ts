@@ -4,6 +4,7 @@ import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions }
 import { compareCalls, estimateCall, parseRateCard, projectPrefix, type BudgetSnapshot, type LatencyEstimate, type RateCard, type TaskBudget } from "./cost.ts";
 import type { RoutingEngine } from "./engines.ts";
 import { evaluatePolicy, type PolicyDecision, type PolicyInput } from "./policy.ts";
+import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath } from "./scope.ts";
 
 const childSystem = "Complete the bounded subtask using only the supplied text and snapshots. Return a concise text result.";
@@ -58,19 +59,36 @@ export function planSubtask(spec: SubtaskSpec, input: {
   scope: PolicyInput["observedScope"];
   budget: BudgetSnapshot;
   latency: (model: string, level: string) => LatencyEstimate | null;
+  enforce?: PolicyInput["enforce"];
+  trustedPaths?: readonly string[] | null;
 }) {
   const context = freshContext(spec);
   const tools = { results: 0, openFailures: 0, failedTestCommands: 0, repeatedFailures: 0, recoveredTestCommands: 0 };
   const recommendation = input.engine?.recommend({ reason: "user", complexity: "unknown", previousModel: null, tools }) ?? null;
   const sensitive = classifyScope(spec.files.map(({ path }) => path), input.configState.config?.sensitive.pathPrefixes ?? []);
-  const observedScope = { classification: sensitive === "sensitive" || input.scope?.classification === "sensitive"
-    ? "sensitive" as const : "unknown" as const, observedActions: input.scope?.observedActions ?? 0,
-    opaqueActions: input.scope?.opaqueActions ?? 0 };
+  const trustedOrdinary = Boolean(
+    input.enforce?.referenceProbe
+    && input.trustedPaths?.length
+    && spec.files.length > 0
+    && spec.context === ""
+    && spec.files.every(({ path }) => input.trustedPaths!.includes(path))
+    && sensitive === "ordinary"
+    && input.scope?.classification !== "sensitive"
+    && (input.scope?.opaqueActions ?? 0) === 0,
+  );
+  const observedScope = {
+    classification: (sensitive === "sensitive" || input.scope?.classification === "sensitive")
+      ? "sensitive" as const
+      : trustedOrdinary ? "ordinary" as const : "unknown" as const,
+    observedActions: input.scope?.observedActions ?? 0,
+    opaqueActions: input.scope?.opaqueActions ?? 0,
+  };
   const prefix = projectPrefix([context.systemPrompt, ...context.messages]);
   const candidates = input.candidates.filter(({ physical }) => physical.api !== "pi-virtual");
   const policy = evaluatePolicy({
-    configState: input.configState, recommendation, reason: "user", previousModel: null, trustedPaths: null,
-    observedScope, tools, availableModels: candidates.map(({ physical, thinkingLevels }) =>
+    configState: input.configState, recommendation, reason: "user", previousModel: null,
+    trustedPaths: trustedOrdinary ? input.trustedPaths ?? null : null,
+    observedScope, enforce: input.enforce, tools, availableModels: candidates.map(({ physical, thinkingLevels }) =>
       ({ provider: physical.provider, id: physical.id, thinkingLevels })),
     assess(model, level) {
       const key = `${model.provider}/${model.id}`;
@@ -83,7 +101,14 @@ export function planSubtask(spec: SubtaskSpec, input: {
         estimate.modeledColdCostUsd = (window * Math.max(rate.input, rate.cacheRead, rate.cacheWrite)
           + spec.maxOutputTokens * rate.output) / 1e6;
       }
-      return { economics: compareCalls(null, estimate), budget: input.budget, latency: input.latency(key, level) };
+      return {
+        economics: compareCalls(null, estimate),
+        budget: input.budget,
+        latency: input.latency(key, level),
+        compatibility: checkProviderHistoryCompatibility(context.messages, {
+          provider: model.provider, id: model.id, api: child?.physical.api,
+        }),
+      };
     },
   });
   return { context, policy };
@@ -103,13 +128,15 @@ export async function runBoundedChild(input: {
   subtaskId: string;
   stream: ChildStream;
   signal?: AbortSignal;
+  reference?: boolean;
 }) {
   const { spec, approved, physical, budget, subtaskId, ceilingUsd, upperBoundUsd } = input;
+  const reference = Boolean(input.reference);
   const requestId = randomUUID();
-  const budgetBefore = budget.snapshot(ceilingUsd);
+  const budgetBefore = budget.snapshot(ceilingUsd, reference);
   const expected = `${approved.model.provider}/${approved.model.id}`;
   const result = (status: string) => ({ requestId, status, budgetBefore, reservedUsd: 0 as number,
-    budgetAfter: budget.snapshot(ceilingUsd), reconciliation: null as ReturnType<TaskBudget["reconcileChild"]>,
+    budgetAfter: budget.snapshot(ceilingUsd, reference), reconciliation: null as ReturnType<TaskBudget["reconcileChild"]>,
     usage: null as Pick<AssistantMessage["usage"], "input" | "output" | "cacheRead" | "cacheWrite" | "totalTokens"> | null,
     latencyMs: null as number | null, text: null as string | null });
   if (physical.api === "pi-virtual" || `${physical.provider}/${physical.id}` !== expected || input.rates.model !== expected) {
@@ -117,13 +144,14 @@ export async function runBoundedChild(input: {
   }
   if (!parseRateCard(input.rates) || !parseSubtask(spec) || spec.maxOutputTokens > physical.maxTokens) return result("invalid_limits");
   if (input.signal?.aborted) return result("cancelled");
-  if (!budget.reserveChild(subtaskId, upperBoundUsd, ceilingUsd)) return result("budget_blocked");
+  if (!budget.reserveChild(subtaskId, upperBoundUsd, ceilingUsd, reference)) return result("budget_blocked");
   const started = performance.now();
   const controller = new AbortController();
   const transportSignal = input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal;
   let attempted = false;
   let responseCount = 0;
   let ambiguousCharge = false;
+  const googleResponseIds = new Set<string>();
   let status = "provider_failure";
   let message: AssistantMessage | null = null;
   let text: string | null = null;
@@ -144,7 +172,13 @@ export async function runBoundedChild(input: {
         responseCount++;
         if (responseCount > 1 || status < 200 || status >= 300) ambiguousCharge = true;
       },
-    }).result();
+      onProviderStreamEvent: (data, model) => {
+        if (physical.provider !== "google" || model.provider !== "google" || model.id !== physical.id
+          || !data || typeof data !== "object") return;
+        const id = (data as { responseId?: unknown }).responseId;
+        if (typeof id === "string" && id && googleResponseIds.size < 2) googleResponseIds.add(id);
+      },
+    } as ModelsSimpleStreamOptions).result();
     message = await Promise.race([pending, aborted]);
     if (message.provider !== physical.provider || message.model !== physical.id) {
       message = null;
@@ -166,7 +200,10 @@ export async function runBoundedChild(input: {
   }
   const observed = message?.usage;
   const usage = observed && observed.totalTokens > 0 ? observed : null;
-  ambiguousCharge ||= responseCount !== 1;
+  const googleStreamMatched = physical.provider === "google"
+    && responseCount === 0 && googleResponseIds.size === 1
+    && Boolean(message?.responseId && googleResponseIds.has(message.responseId));
+  ambiguousCharge ||= (responseCount !== 1 && !googleStreamMatched) || googleResponseIds.size > 1;
   const reconciliation = budget.reconcileChild(subtaskId, usage, input.rates, attempted,
     ambiguousCharge || transportSignal.aborted || status === "provider_failure");
   if (status === "completed" && (!reconciliation || reconciliation.costUsd === null)) status = "usage_incomplete";
@@ -176,7 +213,7 @@ export async function runBoundedChild(input: {
   } else if (status === "completed" && usage && usage.output > spec.maxOutputTokens) {
     status = "output_limit_exceeded";
   }
-  return { ...result(status), reservedUsd: upperBoundUsd, budgetAfter: budget.snapshot(ceilingUsd), reconciliation,
+  return { ...result(status), reservedUsd: upperBoundUsd, budgetAfter: budget.snapshot(ceilingUsd, reference), reconciliation,
     usage: usage && { input: usage.input, output: usage.output, cacheRead: usage.cacheRead,
       cacheWrite: usage.cacheWrite, totalTokens: usage.totalTokens },
     latencyMs: message?.durationMs ?? performance.now() - started, text: status === "completed" ? text : null };

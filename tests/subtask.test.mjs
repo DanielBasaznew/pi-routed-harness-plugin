@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +9,7 @@ import { TaskBudget } from "../src/cost.ts";
 import { selectEngine } from "../src/engines.ts";
 import extension from "../src/index.ts";
 import { parsePolicy } from "../src/policy.ts";
+import { delegateParentTask } from "../src/probe-task.ts";
 import { freshContext, parseSubtask, planSubtask, runBoundedChild } from "../src/subtask.ts";
 
 const model = { provider: "synthetic", id: "frontier", api: "synthetic", contextWindow: 4096, maxTokens: 1024 };
@@ -179,4 +180,231 @@ test("Pi command traces a blocked fresh delegation without calling the provider 
   assert.notEqual(evidence.parentTaskId, evidence.subtaskId);
   assert.equal(evidence.reservedUsd, 0);
   assert.equal(raw.includes(spec.files[0].content), false);
+});
+
+test("fresh-context delegation permits Gemini 3+ on cold snapshot messages without parent tool-call history", () => {
+  const googleModel = {
+    provider: "google",
+    id: "gemini-3.5-flash-lite",
+    api: "google-generative-ai",
+    contextWindow: 4096,
+    maxTokens: 1024,
+  };
+  const googleRates = {
+    model: "google/gemini-3.5-flash-lite",
+    source: "synthetic fixture",
+    input: 0.3,
+    output: 2.5,
+    cacheRead: 0.03,
+    cacheWrite: 0,
+    cacheMode: "read",
+    ttlMs: 300000,
+    outputTokens: 50,
+  };
+  const ordinarySpec = {
+    ...spec,
+    files: [{ path: "docs/note.md", content: "ordinary snapshot" }],
+  };
+  const plan = planSubtask(ordinarySpec, {
+    engine: selectEngine("weighted"),
+    configState: parsePolicy({
+      ...policy,
+      sensitive: { pathPrefixes: ["auth"], minimumTier: "economy", minimumThinking: "low" },
+      models: [{ provider: "google", id: "gemini-3.5-flash-lite", tier: "economy" }, frontier],
+      rateCards: [googleRates, rates],
+    }),
+    candidates: [
+      { physical: googleModel, rates: googleRates, thinkingLevels: ["low", "medium"] },
+      { physical: model, rates, thinkingLevels: ["low", "medium"] },
+    ],
+    scope: { classification: "ordinary", observedActions: 2, opaqueActions: 0 },
+    budget: new TaskBudget().snapshot(0.1),
+    latency: () => ({ estimatedMs: 20, samples: 1, method: "median_same_model_and_effort" }),
+  });
+  assert.equal(plan.context.messages.length, 1);
+  assert.equal(plan.policy.status, "approved");
+  assert.equal(plan.policy.approved.model.provider, "google");
+  assert.equal(plan.policy.approved.model.id, "gemini-3.5-flash-lite");
+  assert.deepEqual(plan.policy.evidence.preDispatch[0].compatibility, { compatible: true });
+});
+
+test("reference-mode hosted /delegate probe runs GPT-6.2 Sol parent then reconciles Gemini 3.5 child via stream id", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "router-delegate-probe-"));
+  const tracePath = join(dir, "trace.jsonl");
+  const policyPath = join(dir, "policy.json");
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  writeFileSync(policyPath, JSON.stringify(tunedPolicy));
+  writeFileSync(join(dir, "README.md"), "# TRP2 Week 1: The Routed Harness\n");
+
+  const vars = {
+    ROUTED_HARNESS_MODE: "active",
+    ROUTED_HARNESS_ENGINE: "weighted",
+    ROUTED_HARNESS_SCOPE: "public-readme",
+    ROUTED_HARNESS_REFERENCE_PROBE: "1",
+    ROUTED_HARNESS_REFERENCE_DELEGATE: "1",
+    ROUTED_HARNESS_POLICY: policyPath,
+    ROUTED_HARNESS_TRACE: tracePath,
+    ROUTED_HARNESS_LEDGER_DIR: dir,
+  };
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, vars);
+  t.after(() => {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const gpt = { provider: "openai-codex", id: "gpt-6.2-sol", reasoning: true, contextWindow: 4000, maxTokens: 400, api: "openai-codex-responses" };
+  const gemini = { provider: "google", id: "gemini-3.5-flash-lite", reasoning: true, contextWindow: 4000, maxTokens: 400, api: "google-generative-ai" };
+  const handlers = new Map();
+  const virtuals = new Map();
+  let delegateCommand;
+  extension({
+    on: (name, fn) => handlers.set(name, fn),
+    registerVirtualModel: (def) => virtuals.set(def.id, def.route),
+    registerCommand: (name, cmd) => { if (name === "delegate") delegateCommand = cmd; },
+    getSettings: () => ({ transport: "sse", retry: { enabled: false, provider: { maxRetries: 0 } } }),
+  });
+
+  let streamCalls = 0;
+  let lastChildContext = null;
+  let lastChildOptions = null;
+  const ctx = {
+    cwd: dir,
+    hasUI: false,
+    isIdle: () => true,
+    modelRegistry: {
+      find: (provider, id) => [gpt, gemini].find((m) => m.provider === provider && m.id === id),
+      hasConfiguredAuth: () => true,
+      streamSimple(target, context, options) {
+        streamCalls += 1;
+        lastChildContext = context;
+        lastChildOptions = options;
+        // Google adapter omits HTTP onResponse callback and sends chunk responseId via onProviderStreamEvent.
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(async () => {
+          if (target.provider === "google") {
+            await options.onProviderStreamEvent({ responseId: "gem-resp-1" }, target);
+          } else {
+            options.onResponse({ status: 200 });
+          }
+          stream.push({
+            type: "done",
+            reason: "stop",
+            message: {
+              role: "assistant",
+              provider: target.provider,
+              model: target.id,
+              api: target.api,
+              stopReason: "stop",
+              responseId: "gem-resp-1",
+              durationMs: 25,
+              content: [{ type: "text", text: "TRP2 Week 1: The Routed Harness" }],
+              usage: { input: 30, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 40 },
+            },
+          });
+          stream.end();
+        });
+        return stream;
+      },
+    },
+  };
+
+  handlers.get("session_start")({}, ctx);
+  t.after(() => handlers.get("session_shutdown")());
+
+  // Parent turn 1: starts unknown -> routed to GPT-6.2 Sol.
+  const first = virtuals.get("auto")({
+    reason: "user",
+    thinkingLevel: "low",
+    messages: [{ role: "user", content: delegateParentTask }],
+  }, ctx);
+  assert.equal(first.model.provider, "openai-codex");
+  handlers.get("tool_call")({ toolName: "read", input: { path: "README.md" } }, ctx);
+  handlers.get("after_provider_response")({ status: 200 });
+  handlers.get("message_end")({
+    message: {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      thinkingLevel: first.thinkingLevel,
+      stopReason: "toolUse",
+      durationMs: 50,
+      usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120 },
+    },
+  });
+
+  // Parent turn 2: OpenAI toolCall in history forces provider_history_incompatible fallback to GPT.
+  const second = virtuals.get("auto")({
+    reason: "continuation",
+    previous: first,
+    messages: [
+      { role: "user", content: delegateParentTask },
+      {
+        role: "assistant",
+        provider: "openai-codex",
+        model: "gpt-6.2-sol",
+        api: "openai-codex-responses",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "call_r1", name: "read", arguments: { path: "README.md" } }],
+      },
+      { role: "toolResult", toolCallId: "call_r1", isError: false },
+    ],
+  }, ctx);
+  assert.equal(second.model.provider, "openai-codex");
+  handlers.get("after_provider_response")({ status: 200 });
+  handlers.get("message_end")({
+    message: {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      thinkingLevel: second.thinkingLevel,
+      stopReason: "stop",
+      durationMs: 40,
+      usage: { input: 150, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 160 },
+    },
+  });
+  handlers.get("agent_settled")({ aborted: false });
+
+  // Fresh-context /delegate on public README selects Gemini 3.5 Flash-Lite despite OpenAI parent history.
+  const childSpec = {
+    reason: "verify fresh child",
+    instructions: "Report the title",
+    context: "",
+    files: [{ path: "README.md", content: "# TRP2 Week 1: The Routed Harness" }],
+    maxOutputTokens: 64,
+    timeoutMs: 5000,
+  };
+  await delegateCommand.handler(JSON.stringify(childSpec), ctx);
+  assert.equal(streamCalls, 1);
+  assert.equal(lastChildContext.messages.length, 1);
+  assert.deepEqual(lastChildContext.tools, []);
+  assert.equal(lastChildOptions.toolChoice, "none");
+
+  // Non-empty context still forces unknown_scope_sensitive_floor -> GPT-6.2 Sol.
+  await delegateCommand.handler(JSON.stringify({ ...childSpec, context: "parent context" }), ctx);
+  // Sensitive snapshot still enforces sensitive_floor -> GPT-6.2 Sol.
+  await delegateCommand.handler(JSON.stringify({
+    ...childSpec, files: [{ path: "payments/card.ts", content: "secret" }],
+  }), ctx);
+
+  const rawTrace = readFileSync(tracePath, "utf8");
+  const events = rawTrace.trim().split("\n").map(JSON.parse);
+  const subtasks = events.filter((e) => e.type === "subtask");
+  assert.equal(subtasks.length, 3);
+  const [gemChild, unknownCtxChild, sensitiveChild] = subtasks;
+  assert.equal(gemChild.status, "completed");
+  assert.equal(gemChild.selected.model.provider, "google");
+  assert.equal(gemChild.selected.model.id, "gemini-3.5-flash-lite");
+  assert.equal(gemChild.fresh.parentMessagesCopied, 0);
+  assert.equal(gemChild.budgetAfter.unknownCalls, 0);
+  assert.equal(gemChild.budgetAfter.reservedUsd, 0);
+  assert.equal(gemChild.reconciliation.source, "published_reference_estimate");
+  assert.ok(Math.abs(gemChild.budgetAfter.referenceEstimatedUsd - (gemChild.budgetBefore.referenceEstimatedUsd + gemChild.reconciliation.costUsd)) < 1e-12);
+  assert.ok(Math.abs(gemChild.budgetAfter.remainingUsd - (tunedPolicy.referenceCostCeilingUsd - gemChild.budgetAfter.referenceEstimatedUsd)) < 1e-12);
+  assert.equal(unknownCtxChild.selected.model.provider, "openai-codex");
+  assert.equal(sensitiveChild.selected.model.provider, "openai-codex");
+  assert.equal(rawTrace.includes("# TRP2 Week 1: The Routed Harness"), false);
 });
