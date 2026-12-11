@@ -140,3 +140,32 @@ Run the repository-owned synthetic smoke on a host that permits Bubblewrap user 
 ```bash
 ROUTED_HARNESS_VERIFY_SANDBOX=1 node --test tests/coding-task.test.mjs
 ```
+
+### Repository tools and test runtimes
+
+Add `"repository": {"readRoots": ["src", "tests"], "editRoots": ["src"]}` to opt into repository mode. Keep root-level files in the manifest's exact `read` and `edit` lists. Roots name approved directories relative to the workspace. Use `task_list` and `task_search` for discovery and literal search. `task_read` accepts inclusive one-based `start` and `end` lines. `task_patch` accepts a batch of file creations or exact replacements. Each replacement must match once, and the batch is validated before changes are applied.
+
+Named tests accept a Node script path or an object with `runner`, `path`, and an optional `include` list of readable files or directories for the snapshot. Runners are `node`, `python`, and `pytest`. A pytest target can be a Python file or a test directory. Configure `pythonRuntime` with absolute paths to an operator-provisioned Python executable, its versioned `stdlib` directory, a curated `site-packages` directory as `packages` for pytest, and the individual system shared libraries in `libraries`. Put these trusted runtime files outside the workspace in the execution environment. Dependencies are provisioned before the run. Test snapshots are read-only, and Python receives a bounded private scratch directory and access to the null device.
+
+Repository scope starts unknown. Verified operations can establish ordinary scope. Sensitive observations are sticky, and unresolved or denied accesses retain the protective floor. The routing engines track named test failures until the same test succeeds. Legacy practice manifests without `repository` retain their existing scope behavior.
+
+## Step 9C benchmark launcher
+
+Use Harbor 0.28.0 on the verified x86-64 Docker 29.9.3 and Bubblewrap 0.11.1 setup. A pins GPT-6.2 Sol at Pi 1.8.0's default **medium** effort. B pins Gemini 3.5 Flash-Lite at **low**, the effort verified in Step 7C. Best uses the weighted engine and the shared quality and dispatch policy. A and B keep their fixed model and effort even when the router would recommend an escalation. All modes share the same confinement, credential handling, and dispatch bounds.
+
+Prepare local, trusted Harbor SWE-rebench task directories named by task ID, a text list with one ID per line, and one operator-controlled repository manifest per task named `TASK_ID.json`. Each manifest specifies approved source roots, a task deadline, a turn limit and named tests. Provision project-native dependencies in the task image outside the workspace before the trial. Point `pythonRuntime` at the image's interpreter, standard library, curated packages and individual shared libraries. For a source-layout project, a Python test can set `"pythonPath": ["src"]` and include that directory in its snapshot. Node tests can use a trusted external `nodePackages` directory mounted read-only. Keep credential material and verifier files outside those dependency directories.
+
+Use one common policy for the three modes with published reference rates, a reference ceiling and measured latency baselines for the model and effort combinations the modes may use. Benchmark staging uses a temporary copy of each local task, keeps its original verifier, and sets no-network setup and verification. Only the agent phase receives the exact provider host allowlist. Single-image Linux tasks are supported. Multi-step tasks and task-authored Compose are rejected.
+
+From the repository root, validate an authorized non-held-out plan offline:
+
+```bash
+LITELLM_LOCAL_MODEL_COST_MAP=True .venv/bin/python -B scripts/harbor-benchmark.py \
+  --mode A --ids task-ids.txt --tasks /path/to/local-harbor-tasks \
+  --manifests /path/to/manifests --policy /path/to/common-policy.json \
+  --jobs-dir /path/to/new-a-jobs
+```
+
+Select `B` or `Best` and a separate jobs directory for the other plans. Once Step 9D authorizes a hosted trial, add `--execute --credential-file /private/pi-auth.json` in a private terminal. The file must be owned by the operator, mode `0600`, outside the checkout, and contain the existing Google key and unexpired OpenAI Codex OAuth entry. Harbor stages the selected credentials in tmpfs and removes them after execution. Each invocation runs one attempt per task with provider and job retries disabled.
+
+Harbor preserves the native trial outcome and trajectory alongside the trace and journal. The launcher writes `benchmark-plan.json` with configuration hashes and `benchmark-summary.json` with task outcomes, token categories, reference estimates, provider-reported charges when complete, dispatch and wall-clock latency, switches, and accounting completeness. Actual billing stays null without complete provider-reported billing evidence.
