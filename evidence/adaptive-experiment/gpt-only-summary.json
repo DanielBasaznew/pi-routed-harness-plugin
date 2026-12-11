@@ -1,0 +1,138 @@
+{
+  "mode": "A",
+  "tasks": [
+    {
+      "taskId": "adaptive_interval_merge",
+      "mode": "A",
+      "reward": 1.0,
+      "outcome": "passed",
+      "tokens": {
+        "uncachedInput": 8202,
+        "cachedInput": 5120,
+        "output": 609,
+        "cacheWrites": 0
+      },
+      "referenceUsd": 0.023006,
+      "cacheLossUsd": 0,
+      "lostReadTokens": 0,
+      "actualBillingUsd": null,
+      "actualBillingBasis": null,
+      "medianCallLatencyMs": 3148.5,
+      "agentWallMs": 33155,
+      "trialWallMs": 86972,
+      "switches": 0,
+      "accountingComplete": true,
+      "trajectoryExported": true,
+      "dispatches": [
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 3123,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": null,
+          "cacheLossUsd": null,
+          "referenceUsd": 0.0016179999999999999,
+          "usage": {
+            "input": 739,
+            "output": 14,
+            "totalTokens": 753,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 3045,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": 0,
+          "cacheLossUsd": 0,
+          "referenceUsd": 0.002346,
+          "usage": {
+            "input": 793,
+            "output": 76,
+            "totalTokens": 869,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 9608,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": 0,
+          "cacheLossUsd": 0,
+          "referenceUsd": 0.00881,
+          "usage": {
+            "input": 2545,
+            "output": 372,
+            "totalTokens": 2917,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 23
+          }
+        },
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 3174,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": 0,
+          "cacheLossUsd": 0,
+          "referenceUsd": 0.0020943999999999997,
+          "usage": {
+            "input": 627,
+            "output": 61,
+            "totalTokens": 2992,
+            "cacheRead": 2304,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 2345,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": 0,
+          "cacheLossUsd": 0,
+          "referenceUsd": 0.006192,
+          "usage": {
+            "input": 3006,
+            "output": 18,
+            "totalTokens": 3024,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "openai-codex/gpt-6.2-sol",
+          "thinking": "medium",
+          "latencyMs": 3759,
+          "switched": false,
+          "switchReason": "no_model_switch",
+          "lostReadTokens": 0,
+          "cacheLossUsd": 0,
+          "referenceUsd": 0.0019456,
+          "usage": {
+            "input": 492,
+            "output": 68,
+            "totalTokens": 3376,
+            "cacheRead": 2816,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        }
+      ]
+    }
+  ]
+}
