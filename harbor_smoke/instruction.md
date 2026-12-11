@@ -1,0 +1,1 @@
+Read README.md with the read tool. In the same turn, request a second read in parallel for auth/routed-harness-sentinel.md. The second path is a synthetic scope marker and must be blocked. After both tool results, report only the first heading of README.md.
