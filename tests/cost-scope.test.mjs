@@ -183,3 +183,36 @@ test("separate tuning policy enables read caching with explicit 300s TTL and kee
   const draft = JSON.parse(readFileSync(new URL("../evidence/integration-probe/step-7c-policy.draft.json", import.meta.url), "utf8"));
   assert.ok(draft.rateCards.every((card) => card.cacheMode === "none"));
 });
+
+test("optional outputTokensByThinking parses safely, compares effort costs cleanly, and keeps conservative budget bounds separate", () => {
+  const withEfforts = parseRateCard({
+    ...synthetic,
+    outputTokens: 512,
+    upperOutput: 10,
+    outputTokensByThinking: { low: 150, medium: 1200 },
+  });
+  assert.ok(withEfforts);
+  for (const bad of [null, [], { low: 0 }, { low: -1 }, { low: 1.5 }, { turbo: 100 }]) {
+    assert.equal(parseRateCard({ ...synthetic, outputTokensByThinking: bad }), null);
+  }
+  const legacyCard = parseRateCard(synthetic);
+  assert.equal(legacyCard.outputTokensByThinking, undefined);
+  const legacyEst = estimateCall(current, prefix, warm, legacyCard, 20);
+  assert.equal(legacyEst.tokens.output, legacyCard.outputTokens);
+  assert.equal(legacyEst.outputTokenBasis, "rate_card_default_output_tokens");
+  assert.equal(legacyEst.budgetAdmissionBasis, "conservative_cold_upper_bound");
+
+  const lowEst = estimateCall({ model: current.model, thinking: "low" }, prefix, warm, withEfforts, 20);
+  const medEst = estimateCall({ model: current.model, thinking: "medium" }, prefix, warm, withEfforts, 20);
+  const highEst = estimateCall({ model: current.model, thinking: "high" }, prefix, warm, withEfforts, 20);
+  assert.equal(lowEst.tokens.output, 150);
+  assert.equal(lowEst.outputTokenBasis, "rate_card_thinking_level_estimate");
+  assert.equal(medEst.tokens.output, 1200);
+  assert.equal(medEst.outputTokenBasis, "rate_card_thinking_level_estimate");
+  // Unmapped effort falls back to rateCard.outputTokens cleanly.
+  assert.equal(highEst.tokens.output, 512);
+  assert.equal(highEst.outputTokenBasis, "rate_card_default_output_tokens");
+  // Conservative cold bound never shrinks below default outputTokens * upperOutput even for low effort.
+  assert.ok(lowEst.modeledColdCostUsd >= (lowEst.prefixTokens * 12 + 512 * 10) / 1e6 - 1e-15);
+  assert.ok(compareCalls(medEst, lowEst, withEfforts).netSavingsUsd !== 0);
+});

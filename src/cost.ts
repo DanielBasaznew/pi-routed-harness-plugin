@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 
+export const THINKING_LEVEL_KEYS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevelKey = (typeof THINKING_LEVEL_KEYS)[number];
+export type OutputTokenBasis = "rate_card_thinking_level_estimate" | "rate_card_default_output_tokens";
+
 export interface RateCard {
   model: string;
   source: string;
@@ -10,6 +14,7 @@ export interface RateCard {
   cacheMode: "none" | "read" | "write";
   ttlMs: number;
   outputTokens: number;
+  outputTokensByThinking?: Partial<Record<ThinkingLevelKey, number>>;
   billingBasis?: "operator_verified_usd" | "published_reference_usd";
   upperInput?: number;
   upperOutput?: number;
@@ -34,8 +39,22 @@ export function parseRateCard(value: unknown): RateCard | null {
     || (r.billingBasis !== undefined && r.billingBasis !== "operator_verified_usd" && r.billingBasis !== "published_reference_usd")
     || (r.upperInput !== undefined && (!Number.isFinite(r.upperInput) || r.upperInput < Math.max(r.input, r.cacheRead, r.cacheWrite)))
     || (r.upperOutput !== undefined && (!Number.isFinite(r.upperOutput) || r.upperOutput < r.output))) return null;
+  let outputTokensByThinking: Partial<Record<ThinkingLevelKey, number>> | undefined;
+  if (r.outputTokensByThinking !== undefined) {
+    if (typeof r.outputTokensByThinking !== "object" || r.outputTokensByThinking === null || Array.isArray(r.outputTokensByThinking)) {
+      return null;
+    }
+    outputTokensByThinking = {};
+    for (const [level, count] of Object.entries(r.outputTokensByThinking)) {
+      if (!THINKING_LEVEL_KEYS.includes(level as ThinkingLevelKey) || !Number.isSafeInteger(count) || (count as number) < 1) {
+        return null;
+      }
+      outputTokensByThinking[level as ThinkingLevelKey] = count;
+    }
+  }
   return { model: r.model, source: r.source, input: r.input, output: r.output, cacheRead: r.cacheRead,
     cacheWrite: r.cacheWrite, cacheMode: r.cacheMode, ttlMs: r.ttlMs, outputTokens: r.outputTokens,
+    ...(outputTokensByThinking !== undefined ? { outputTokensByThinking } : {}),
     billingBasis: r.billingBasis, upperInput: r.upperInput, upperOutput: r.upperOutput };
 }
 
@@ -75,12 +94,23 @@ export function estimateCall(
     cacheRead = Math.min(cache.reusableTokens, prefixTokens);
     cacheAssumption = cacheRead > 0 ? "observed_prefix_reuse" : "no_observed_cache_tokens";
   }
+  const mappedOutputTokens = rates.outputTokensByThinking && Object.hasOwn(rates.outputTokensByThinking, target.thinking)
+    ? rates.outputTokensByThinking[target.thinking as ThinkingLevelKey]
+    : undefined;
+  const expectedOutputTokens = mappedOutputTokens ?? rates.outputTokens;
+  const outputTokenBasis: OutputTokenBasis = mappedOutputTokens !== undefined
+    ? "rate_card_thinking_level_estimate"
+    : "rate_card_default_output_tokens";
   const cold = prefixTokens - cacheRead;
   const tokens = { input: rates.cacheMode === "write" ? 0 : cold, cacheRead,
-    cacheWrite: rates.cacheMode === "write" ? cold : 0, output: rates.outputTokens };
+    cacheWrite: rates.cacheMode === "write" ? cold : 0, output: expectedOutputTokens };
+  // Keep budget admission conservative and separate from effort-specific expected output estimates.
+  const conservativeOutputTokens = Math.max(rates.outputTokens, expectedOutputTokens);
   const modeledColdCostUsd = (prefixTokens * Math.max(rates.input, rates.cacheMode === "write" ? rates.cacheWrite : 0)
-    + rates.outputTokens * rates.output) / 1e6;
-  return { target, rateSource: rates.source, cacheAssumption, prefixTokens, tokens, cost: priceTokens(tokens, rates), modeledColdCostUsd };
+    + conservativeOutputTokens * (rates.upperOutput ?? rates.output)) / 1e6;
+  return { target, rateSource: rates.source, cacheAssumption, outputTokenBasis,
+    budgetAdmissionBasis: "conservative_cold_upper_bound" as const,
+    prefixTokens, tokens, cost: priceTokens(tokens, rates), modeledColdCostUsd };
 }
 
 export type CallEstimate = ReturnType<typeof estimateCall>;
