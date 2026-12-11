@@ -1,9 +1,11 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from harbor_credentials import auth_document
+from harbor_credentials import auth_document, staged_private_auth
 
 
 class CredentialsTest(unittest.TestCase):
@@ -45,3 +47,14 @@ class CredentialsTest(unittest.TestCase):
         self.write_auth()
         with self.assertRaises(ValueError):
             auth_document(self.path)
+
+    def test_staged_private_auth_extracts_codex_and_gemini_to_tmpfs_and_cleans_up(self):
+        self.data["unrelated"] = {"type": "api_key", "key": "discarded"}
+        self.write_auth()
+        with patch("harbor_credentials.sys.stdin.isatty", return_value=True), \
+             patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.path.parent)}, clear=False):
+            with staged_private_auth(prefix="test-staged-auth-") as staged:
+                self.assertTrue(staged.is_file())
+                self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(set(json.loads(staged.read_text())), {"google", "openai-codex"})
+            self.assertFalse(staged.exists())
