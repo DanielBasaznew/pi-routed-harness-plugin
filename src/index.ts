@@ -11,12 +11,19 @@ import { isProbeRead, ScopeTracker } from "./scope.ts";
 import { parseSubtask, planSubtask, runBoundedChild } from "./subtask.ts";
 import { createLedgerJournal } from "./ledger-journal.ts";
 import { crossProviderTask, readmeTask } from "./probe-task.ts";
+import { CodingTask, codingTools, installCodingTools, localCodingApi } from "./coding-task.ts";
 
 export { readmeTask } from "./probe-task.ts";
 
 type ModelRef = { provider: string; id: string };
 const rule = "temporary-tool-follow-up-v1";
-const isAuto = (model?: ModelRef) => model?.provider === "routed-harness" && model.id === "auto";
+const hostedCodingModels = [
+  { provider: "google", id: "gemini-3.5-flash-lite", api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  { provider: "openai-codex", id: "gpt-6.2-sol", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" },
+] as const;
+
+const isCoding = (model?: ModelRef) => model?.provider === "routed-harness" && model.id === "coding";
+const isAuto = (model?: ModelRef) => model?.provider === "routed-harness" && (model.id === "auto" || isCoding(model));
 
 function isPublicReadmeTask(request: ModelRouteRequest): boolean {
   const users = request.messages.filter((message) => message.role === "user");
@@ -72,8 +79,10 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   const tracePath = process.env.ROUTED_HARNESS_TRACE;
   const engine = selectEngine(process.env.ROUTED_HARNESS_ENGINE);
   const optIn = process.env.ROUTED_HARNESS_MODE === "active";
+  const coding = process.env.ROUTED_HARNESS_MODE === "coding";
   const trustedReadme = process.env.ROUTED_HARNESS_SCOPE === "public-readme";
   const referenceProbe = process.env.ROUTED_HARNESS_REFERENCE_PROBE === "1";
+  const hostedCoding = coding && process.env.ROUTED_HARNESS_HOSTED_CODING === "1";
   const configState = loadPolicy();
   const ceiling = configState.config?.taskCostCeilingUsd ?? null;
   const rates = new Map(configState.config?.rateCards.map((card) => [card.model, card]));
@@ -95,6 +104,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   let taskStatus = "settled";
   let taskTouched = false;
   let referenceRequests = 0;
+  let codingTask: CodingTask | undefined;
+  const getCodingTask = () => {
+    if (!codingTask) throw new Error("Coding task initialization failed.");
+    return codingTask;
+  };
   let budget = new TaskBudget();
   let taskId = randomUUID();
   let scope = new ScopeTracker(prefixes, optIn ? ["README.md"] : null);
@@ -172,18 +186,43 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     } : undefined);
     newTask = false;
   }
-  pi.on("session_start", () => {
+  if (coding) installCodingTools(pi, getCodingTask);
+  pi.on("session_start", (_event, ctx) => {
     finishInternal(null, true);
     resetTask();
     cache = null;
     cacheEpoch++;
-    write({ type: "extension_loaded", model: "routed-harness/probe" });
+    write({ type: "extension_loaded", model: coding ? "routed-harness/coding" : "routed-harness/probe" });
+    if (coding) {
+      pi.setActiveTools(codingTools);
+      const path = process.env.ROUTED_HARNESS_TASK_MANIFEST;
+      const harborJson = ctx.mode === "json" && process.env.ROUTED_HARNESS_HARBOR === "1";
+      if ((ctx.mode !== "print" && !harborJson) || !isCoding(ctx.model) || referenceProbe || !path) return;
+      if (hostedCoding && (!harborJson || process.env.ROUTED_HARNESS_ENGINE !== "weighted")) return;
+      try {
+        codingTask = new CodingTask(ctx.cwd, JSON.parse(readFileSync(path, "utf8")), harborJson);
+      } catch {
+        write({ type: "coding_init_blocked", taskId });
+      }
+    }
   });
-  pi.on("before_agent_start", () => {
+  pi.on("before_agent_start", (_event, ctx) => {
     finishInternal(null, true);
+    if (coding) {
+      if (!codingTask || !isCoding(ctx.model)) ctx.abort();
+      return;
+    }
     if (newTask) resetTask();
   });
+  if (coding) pi.on("user_bash", () => ({
+    result: { output: "Shell access is disabled in coding mode.", exitCode: 1, cancelled: false, truncated: false },
+  }));
   pi.on("tool_call", (event, ctx) => {
+    if (coding) {
+      if (codingTask && isCoding(ctx.model) && ctx.cwd === codingTask.root && codingTools.includes(event.toolName)) return;
+      write({ type: "coding_tool_blocked", taskId, rule: "coding_tool_allowlist" });
+      return { block: true, reason: "Coding mode permits only its workspace tools." };
+    }
     scope.observe(event.toolName, event.input, ctx.cwd);
     if (ctx.model?.provider === "routed-harness" && !isProbeRead(event.toolName, event.input, ctx.cwd)) {
       write({ type: "probe_tool_blocked", taskId, reason: "outside_readme_probe" });
@@ -217,6 +256,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     cacheEpoch++;
   });
   pi.on("session_shutdown", () => {
+    codingTask?.close();
     finishInternal(null, true);
     finishPending();
   });
@@ -315,6 +355,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   }
   pi.on("agent_settled", (event) => {
     newTask = true;
+    codingTask?.close();
     finishInternal(null, true);
     finishPending();
     if (!taskTouched) return;
@@ -323,8 +364,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const mix: Record<string, number> = Object.create(null);
     for (const { model } of taskCalls) mix[model] = (mix[model] ?? 0) + 1;
     write({ type: "task_receipt", taskId, status: event?.aborted ? "aborted" : taskStatus, modelMix: mix, budget: snapshot,
+      ...(coding ? { codingLimits: codingTask?.snapshot() ?? null } : {}),
       accountingComplete: !snapshot.unknownCalls && !snapshot.pendingCalls && !snapshot.journalFailed && !snapshot.reservedUsd,
-      referenceBudget: referenceProbe ? { ceilingUsd: configState.config?.referenceCostCeilingUsd ?? null,
+      referenceBudget: referenceProbe || hostedCoding ? { ceilingUsd: configState.config?.referenceCostCeilingUsd ?? null,
         estimatedUsd: snapshot.referenceEstimatedUsd, actual: false } : null,
       cacheHitRate: totalInput ? snapshot.tokens.cacheRead / totalInput : null, actualBillingUsd: null,
       pinnedA: { model: baseline ? `${baseline.provider}/${baseline.id}` : null, basis: "cold_reference_estimate_on_observed_turns",
@@ -337,7 +379,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     description: "Explain the latest route or use /route off to pin a physical model",
     async handler(args, ctx) {
       let summary: string;
-      if (args.trim() === "off") {
+      if (coding && args.trim() === "off") {
+        summary = "Coding mode requires shared routing policy.";
+      } else if (args.trim() === "off") {
         const entry = pin ? configState.config?.models.find((model) => `${model.provider}/${model.id}` === pin) : baseline;
         const physical = entry && ctx.modelRegistry.find(entry.provider, entry.id);
         if (!ctx.isIdle() || !physical || physical.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(physical)
@@ -359,7 +403,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerCommand("delegate", {
+  if (!coding) pi.registerCommand("delegate", {
     description: "Evaluate a bounded, fresh-context subtask from a JSON specification",
     async handler(args, ctx) {
       const parentTaskId = taskId;
@@ -412,7 +456,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     },
   });
 
-  function routeFor(active: boolean): ExtensionVirtualModel["route"] {
+  function routeFor(active: boolean, codingRoute = false): ExtensionVirtualModel["route"] {
     return (request, ctx) => {
       const modelA = active ? baseline ?? { provider: "openai-codex", id: "gpt-6.2-sol" }
         : readModelRef(process.env.ROUTED_HARNESS_MODEL_A, "ROUTED_HARNESS_MODEL_A");
@@ -423,6 +467,27 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       if (sameModel(modelA, modelB)) throw new Error("Configure two distinct physical models");
 
       taskTouched = true;
+      if (codingRoute) {
+        try {
+          getCodingTask().start(() => ctx.abort());
+          getCodingTask().takeTurn();
+        } catch (error) {
+          taskStatus = "blocked";
+          write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, rule: "coding_task_limits" });
+          throw error;
+        }
+      }
+      const hosted = codingRoute && hostedCoding;
+      const hostedCandidates = hosted ? hostedCodingModels.filter((entry) => {
+        const candidate = ctx.modelRegistry.find(entry.provider, entry.id);
+        return candidate?.api === entry.api && candidate.baseUrl === entry.baseUrl
+          && ctx.modelRegistry.hasConfiguredAuth(candidate);
+      }) : [];
+      if (hosted && hostedCandidates.length !== hostedCodingModels.length) {
+        taskStatus = "blocked";
+        write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, rule: "hosted_coding_credentials" });
+        throw new Error("Both pinned hosted providers must have configured credentials.");
+      }
       const reference = active && referenceProbe;
       if (reference && (!trustedReadme || !isPublicReadmeTask(request) || referenceRequests >= 2)) {
         taskStatus = "blocked";
@@ -458,16 +523,19 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         recommendation: recommendation ?? null,
         reason: request.reason,
         previousModel: previous ? modelRef(previous.model) : null,
-        trustedPaths: active && trustedReadme && isPublicReadmeTask(request) ? ["README.md"] : null,
+        trustedPaths: active && !codingRoute && trustedReadme && isPublicReadmeTask(request) ? ["README.md"] : null,
         observedScope: scope.snapshot(),
         enforce: active ? { journalEnabled: Boolean(ledgerDirectory && tracePath),
           boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
-            && settings.retry.provider?.maxRetries === 0, referenceProbe: reference } : undefined,
+            && settings.retry.provider?.maxRetries === 0, referenceProbe: reference, referenceCoding: hosted, codingTask: codingRoute } : undefined,
         assess,
         tools: context?.tools ?? { results: 0, openFailures: 0, failedTestCommands: 0, repeatedFailures: 0, recoveredTestCommands: 0 },
         availableModels: (configState.config?.models ?? []).flatMap((entry) => {
           const candidate = ctx.modelRegistry.find(entry.provider, entry.id);
-          if (!candidate || candidate.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(candidate)) return [];
+          if (!candidate || candidate.api === "pi-virtual" || (codingRoute && (hosted
+            ? !hostedCandidates.some((entry) => sameModel(entry, candidate))
+            : candidate.api !== localCodingApi))
+            || !ctx.modelRegistry.hasConfiguredAuth(candidate)) return [];
           return [{ ...modelRef(candidate), thinkingLevels: getSupportedThinkingLevels(candidate) }];
         }),
       }) : undefined;
@@ -494,7 +562,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         throw new Error("The selected probe model is unavailable or missing provider authentication");
       }
 
-      // The integration probe is the only dispatch path until pre-dispatch checks are complete.
+      if (codingRoute) getCodingTask().checkTime();
       if (request.reason === "direct") {
         if (internal) {
           internal.routedModel = `${model.provider}/${model.id}`;
@@ -516,7 +584,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       return { model, thinkingLevel: thinking };
     };
   }
-  pi.registerVirtualModel({ provider: "routed-harness", id: "probe", name: "Routed Harness integration probe",
+  if (coding) pi.registerVirtualModel({ provider: "routed-harness", id: "coding", name: "Routed Harness local coding task",
+    thinkingLevels: ["off", "low", "medium", "high"], route: routeFor(true, true) });
+  if (!coding) pi.registerVirtualModel({ provider: "routed-harness", id: "probe", name: "Routed Harness integration probe",
     thinkingLevels: ["off", "low", "medium", "high"], route: routeFor(false) });
   if (optIn) pi.registerVirtualModel({ provider: "routed-harness", id: "auto", name: "Routed Harness guarded routing",
     thinkingLevels: ["off", "low", "medium", "high"], route: routeFor(true) });

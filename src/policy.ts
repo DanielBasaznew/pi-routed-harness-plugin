@@ -47,7 +47,7 @@ export interface PolicyInput {
   availableModels: readonly (ModelRef & { thinkingLevels: readonly ModelThinkingLevel[] })[];
   observedScope?: ReturnType<ScopeTracker["snapshot"]>;
   assess?: (model: PolicyModel, thinkingLevel: ModelThinkingLevel) => PreDispatchEvidence;
-  enforce?: { journalEnabled: boolean; boundedTransport: boolean; referenceProbe?: boolean };
+  enforce?: { journalEnabled: boolean; boundedTransport: boolean; referenceProbe?: boolean; referenceCoding?: boolean; codingTask?: boolean };
 }
 
 export interface PolicyDecision {
@@ -173,11 +173,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     return { ...base, status: "blocked", approved: null, explanation };
   }
   if (!config) return block(error, "A valid operator policy is required.");
-  const referenceProbe = input.enforce?.referenceProbe === true;
-  const ceiling = referenceProbe ? config.referenceCostCeilingUsd : config.taskCostCeilingUsd;
-  const basis = referenceProbe ? "published_reference_usd" : "operator_verified_usd";
+  const referenceCosts = input.enforce?.referenceProbe === true || input.enforce?.referenceCoding === true;
+  const ceiling = referenceCosts ? config.referenceCostCeilingUsd : config.taskCostCeilingUsd;
+  const basis = referenceCosts ? "published_reference_usd" : "operator_verified_usd";
   if (input.enforce && (!input.enforce.journalEnabled || !input.enforce.boundedTransport
-    || ceiling === null || config.latencyTargetMs === null || (referenceProbe && config.taskCostCeilingUsd !== null))) {
+    || ceiling === null || config.latencyTargetMs === null || (referenceCosts && config.taskCostCeilingUsd !== null))) {
     return block("activation_requirements", "Active routing requires a journal, SSE without retries, and explicit budget and latency limits.");
   }
   if (input.enforce && input.reason === "direct") return block("internal_dispatch_disabled", "Direct requests are disabled in active mode.");
@@ -243,17 +243,17 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     const savings = assessment?.economics.netSavingsUsd;
     const hasRequiredRates = (model: string | null) => config.rateCards.some((card) =>
       card.model === model && card.billingBasis === basis
-      && (!referenceProbe || (card.upperInput !== undefined && card.upperOutput !== undefined)));
+      && (!(referenceCosts || input.enforce?.codingTask) || (card.upperInput !== undefined && card.upperOutput !== undefined)));
     if (input.enforce && !hasRequiredRates(key)) {
-      rejectedBy.push(referenceProbe ? "published_reference_required" : "verified_billing_required");
+      rejectedBy.push(referenceCosts ? "published_reference_required" : "verified_billing_required");
     }
     if (input.enforce && switching && !hasRequiredRates(previousKey)) {
-      rejectedBy.push(referenceProbe ? "published_stay_reference_required" : "verified_stay_billing_required");
+      rejectedBy.push(referenceCosts ? "published_stay_reference_required" : "verified_stay_billing_required");
     }
     if (switching && (typeof savings !== "number" || !Number.isFinite(savings))) rejectedBy.push("switch_cost_unknown");
     if (ceiling !== null) {
       const budget = assessment?.budget;
-      const spent = referenceProbe ? budget?.referenceEstimatedUsd : budget?.knownAccountingUsd;
+      const spent = referenceCosts ? budget?.referenceEstimatedUsd : budget?.knownAccountingUsd;
       const estimate = assessment?.economics.proposed;
       const cost = estimate && Math.max(estimate.modeledColdCostUsd, estimate.cost.totalUsd);
       if (!budget || budget.unknownCalls || budget.pendingCalls || budget.journalFailed
@@ -283,7 +283,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   }
   const approved = chosen.choice;
   if (approved.model.tier !== recommendation.tier) rules.push("tier_override");
-  if (referenceProbe) rules.push("reference_cost_only");
+  if (referenceCosts) rules.push("reference_cost_only");
   if (approved.thinkingLevel !== recommendation.thinkingLevel) rules.push("thinking_override");
   const overridden = approved.model.tier !== recommendation.tier || approved.thinkingLevel !== recommendation.thinkingLevel;
   return { ...base, dispatchReady: Boolean(input.enforce), status: overridden ? "overridden" : "approved", approved,

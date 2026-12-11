@@ -17,7 +17,7 @@ const usage = { input: 5, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 9
 const auto = { provider: "routed-harness", id: "auto" };
 const request = (text = readmeTask) => ({ reason: "user", thinkingLevel: "high", messages: [{ role: "user", content: text }] });
 
-function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false } = {}) {
+function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "active-router-test-"));
   const trace = join(dir, "trace.jsonl");
   const configPath = join(dir, "policy.json");
@@ -25,6 +25,8 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
     ROUTED_HARNESS_MODE: mode, ROUTED_HARNESS_ENGINE: engine, ROUTED_HARNESS_SCOPE: "public-readme",
     ROUTED_HARNESS_TRACE: trace, ROUTED_HARNESS_POLICY: configPath, ROUTED_HARNESS_LEDGER_DIR: dir,
     ROUTED_HARNESS_REFERENCE_PROBE: reference ? "1" : "0",
+    ...(hosted ? { ROUTED_HARNESS_HARBOR: "1", ROUTED_HARNESS_HOSTED_CODING: "1",
+      ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json") } : {}),
   };
   for (const [key, value] of Object.entries(env)) {
     const before = process.env[key];
@@ -34,7 +36,7 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const rateCards = physical.map((model, i) => ({
     model: `${model.provider}/${model.id}`, source: "synthetic test only",
-    billingBasis: reference ? "published_reference_usd" : "operator_verified_usd",
+    billingBasis: reference || hosted ? "published_reference_usd" : "operator_verified_usd",
     input: i ? 1 : 2, output: 2, cacheRead: 0, cacheWrite: 0, cacheMode: "none", ttlMs: 0, outputTokens: 10,
     upperInput: 2, upperOutput: 2,
   }));
@@ -43,7 +45,7 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
   writeFileSync(configPath, JSON.stringify({
     version: "0.3.0", models: [frontier, economy], minimumTier: "economy", allowModelSwitches: true,
     sensitive: { pathPrefixes: ["auth", "payments"], minimumTier: "frontier", minimumThinking: "medium" },
-    taskCostCeilingUsd: reference ? null : 1, referenceCostCeilingUsd: reference ? 1 : null,
+    taskCostCeilingUsd: reference || hosted ? null : 1, referenceCostCeilingUsd: reference || hosted ? 1 : null,
     latencyTargetMs: 100, rateCards, latencyBaselines, ...overrides,
   }));
   const handlers = new Map();
@@ -55,16 +57,27 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
     registerCommand: (name, command) => commands.set(name, command.handler),
     registerVirtualModel: (model) => models.set(model.id, model.route),
     getSettings: () => providerSettings,
+    registerTool: () => {},
+    setActiveTools: () => {},
     setModel: async (model) => { pins.push(model); return true; },
   });
-  handlers.get("session_start")();
-  const ctx = { model: auto, cwd: dir, hasUI: false, isIdle: () => true, modelRegistry: {
-    find: (provider, id) => physical.find(model => model.provider === provider && model.id === id),
-    hasConfiguredAuth: () => true,
-  } };
+  const candidates = hosted ? [
+    { ...physical[0], api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" },
+    { ...physical[1], api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  ] : physical;
+  const ctx = { model: hosted ? { ...auto, id: "coding" } : auto, cwd: dir, mode: "json",
+    abort: () => {}, hasUI: false, isIdle: () => true, modelRegistry: {
+      find: (provider, id) => candidates.find(model => model.provider === provider && model.id === id),
+      hasConfiguredAuth: () => true,
+    } };
+  if (hosted) writeFileSync(env.ROUTED_HARNESS_TASK_MANIFEST, JSON.stringify({
+    read: [], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+  }));
+  handlers.get("session_start")({}, ctx);
+  t.after(() => handlers.get("session_shutdown")());
   return {
     ctx, pins, models, handlers, commands, readTrace: () => readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse),
-    route: (input) => models.get("auto")(input, ctx),
+    route: (input) => models.get(ctx.model.id)(input, ctx),
     complete: ({ model, thinkingLevel }, stopReason = "stop", status = 200, responseId, durationMs = 11) => {
       if (status !== null) handlers.get("after_provider_response")({ status });
       if (responseId) handlers.get("provider_stream_event")({ provider: model.provider, model: model.id, data: { responseId } });
@@ -212,4 +225,28 @@ test("reference probe still requires measured latency and the predefined task", 
   assert.throws(() => h.route(request("Read a different file")), /predefined README/);
   assert.throws(() => h.route(request()), /No quality-eligible choice/);
   assert.ok(h.readTrace().at(-1).policy.evidence.preDispatch.every(entry => entry.rejectedBy.includes("latency_unknown")));
+});
+
+test("hosted coding requires both pinned providers and uses reference accounting without probe limits", (t) => {
+  const h = harness(t, "weighted", { hosted: true, mode: "coding" });
+  const work = request("Edit answer.cjs and run the named check.");
+  h.ctx.modelRegistry.hasConfiguredAuth = (model) => model.provider !== "google";
+  assert.throws(() => h.route(work), /Both pinned hosted providers/);
+  h.ctx.modelRegistry.hasConfiguredAuth = () => true;
+  const first = h.route(work);
+  assert.equal(first.model.provider, "openai-codex");
+  h.complete(first);
+  const second = h.route({ ...work, reason: "continuation", previous: first });
+  assert.equal(second.model.provider, first.model.provider);
+  h.complete(second);
+  const third = h.route({ ...work, reason: "continuation", previous: second });
+  assert.equal(third.model.provider, first.model.provider);
+  h.complete(third);
+  h.handlers.get("agent_settled")({ aborted: false });
+  const calls = h.readTrace().filter((event) => event.type === "call");
+  assert.ok(calls.every((call) => call.policy.rules.includes("reference_cost_only")));
+  const receipt = h.readTrace().at(-1);
+  assert.equal(receipt.accountingComplete, true);
+  assert.ok(receipt.referenceBudget.estimatedUsd > 0);
+  assert.equal(receipt.actualBillingUsd, null);
 });
