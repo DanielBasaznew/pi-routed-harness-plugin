@@ -1,0 +1,363 @@
+{
+  "mode": "Best",
+  "tasks": [
+    {
+      "taskId": "adaptive_interval_merge",
+      "mode": "Best",
+      "reward": 1.0,
+      "outcome": "passed",
+      "tokens": {
+        "uncachedInput": 33678,
+        "cachedInput": 26124,
+        "output": 2854,
+        "cacheWrites": 0
+      },
+      "referenceUsd": 0.01802212,
+      "predictedCacheLoss": {
+        "confirmedMonetaryLoss": false,
+        "basis": "pre_dispatch_estimate_unconfirmed",
+        "modelSwitches": {
+          "count": 0,
+          "lostReadTokens": 0,
+          "estimatedUsd": 0
+        },
+        "thinkingChanges": {
+          "count": 0,
+          "lostReadTokens": 0,
+          "estimatedUsd": 0
+        },
+        "totalLostReadTokens": 0,
+        "totalEstimatedUsd": 0
+      },
+      "observedCache": {
+        "confirmedActualUsage": true,
+        "cachedInputTokens": 26124,
+        "uncachedInputTokens": 33678,
+        "cacheWriteTokens": 0,
+        "cacheHitRate": 0.436841577205,
+        "modelSwitchCalls": {
+          "count": 0,
+          "cachedInputTokens": 0,
+          "uncachedInputTokens": 0,
+          "cacheWriteTokens": 0,
+          "cacheHitRate": null
+        },
+        "thinkingChangeCalls": {
+          "count": 0,
+          "cachedInputTokens": 0,
+          "uncachedInputTokens": 0,
+          "cacheWriteTokens": 0,
+          "cacheHitRate": null
+        },
+        "steadyCalls": {
+          "count": 11,
+          "cachedInputTokens": 26124,
+          "uncachedInputTokens": 33678,
+          "cacheWriteTokens": 0,
+          "cacheHitRate": 0.436841577205
+        }
+      },
+      "actualBillingUsd": null,
+      "actualBillingBasis": null,
+      "medianCallLatencyMs": 971,
+      "agentWallMs": 27668,
+      "trialWallMs": 94848,
+      "switches": 0,
+      "thinkingChanges": 0,
+      "accountingComplete": true,
+      "trajectoryExported": true,
+      "dispatches": [
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": null,
+          "transition": "initial",
+          "latencyMs": 2128,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": null,
+          "predictedCacheLossUsd": null,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.00035709999999999995,
+          "usage": {
+            "input": 1107,
+            "output": 10,
+            "totalTokens": 1117,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 1250,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.000473,
+          "usage": {
+            "input": 1160,
+            "output": 50,
+            "totalTokens": 1210,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 716,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0010462,
+          "usage": {
+            "input": 3354,
+            "output": 16,
+            "totalTokens": 3370,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 937,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0011665,
+          "usage": {
+            "input": 3630,
+            "output": 31,
+            "totalTokens": 3661,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 3491,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0054401,
+          "usage": {
+            "input": 5442,
+            "output": 1523,
+            "totalTokens": 6965,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 971,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0014190399999999999,
+          "usage": {
+            "input": 2969,
+            "output": 163,
+            "totalTokens": 7160,
+            "cacheRead": 4028,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 3211,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.00212612,
+          "usage": {
+            "input": 3168,
+            "output": 422,
+            "totalTokens": 7614,
+            "cacheRead": 4024,
+            "cacheWrite": 0,
+            "reasoning": 362
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 740,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0012761,
+          "usage": {
+            "input": 3285,
+            "output": 68,
+            "totalTokens": 7373,
+            "cacheRead": 4020,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 1698,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.00248265,
+          "usage": {
+            "input": 3374,
+            "output": 540,
+            "totalTokens": 7929,
+            "cacheRead": 4015,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 838,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.0013391800000000001,
+          "usage": {
+            "input": 3929,
+            "output": 16,
+            "totalTokens": 7961,
+            "cacheRead": 4016,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        },
+        {
+          "model": "google/gemini-3.5-flash-lite",
+          "thinking": "low",
+          "previousThinking": "low",
+          "transition": "steady",
+          "latencyMs": 731,
+          "switched": false,
+          "thinkingChanged": false,
+          "switchReason": "no_model_switch",
+          "predictedLostReadTokens": 0,
+          "predictedCacheLossUsd": 0,
+          "predictedCacheLossBasis": "pre_dispatch_estimate_unconfirmed",
+          "referenceUsd": 0.00089613,
+          "usage": {
+            "input": 2260,
+            "output": 15,
+            "totalTokens": 8296,
+            "cacheRead": 6021,
+            "cacheWrite": 0,
+            "reasoning": 0
+          }
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "mode": "Best",
+    "policySha256": "314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8",
+    "sourcePolicySha256": "32257e7881f657a033a409a2c293d12a417c6d66c4299f9977ce46511098734c",
+    "sourcePolicyPath": "benchmark-tuning-policy.json",
+    "dockerSeccompSha256": "0ea29991ecf82375006a1ff508e3dab2fe55e4fd2cb8977baed7f860efe8e986",
+    "manifests": {
+      "adaptive_interval_merge": "4a8b6370656dfc8e9d5c481bbefab024021ecf00cf133870ca27e536da537296"
+    },
+    "taskConfigs": {
+      "adaptive_interval_merge": "4aae0202924ab5364355938f123b2319d51ff687f5f2c2df2be0e0ad8253d256"
+    },
+    "codeRevision": {
+      "gitHead": "ac1d824535421379e7d98c12b990079d0ebcccab",
+      "gitDirty": true,
+      "runtimeSha256": "ce70ab4152c316a3989dd4004871ceb4358c0980d2c12691626092d3681328f8",
+      "files": {
+        "benchmark_config.py": "68a5e8590accaa723d8c0aa4a54fff5a1a9db4708294d29f96ea57c107e9f990",
+        "benchmark_results.py": "4e45d8c7a9c567016a8c00603120bb8cb3d59aab5703d922ac6bf5b69e667ed5",
+        "harbor_adapter.py": "7545f4c783ab98731c9b98b3df7676bc8c018ae04a8e0d7d3cfb7197cb754762",
+        "harbor_credentials.py": "d9a6194fe9333bf1a74547021d2f2661e9fee0256b4f2b4b52b45bbd8cfeb2e8",
+        "scripts/harbor-benchmark.py": "bf6b2bcc2afb382868f8b32f8cbd4820af74795e77043c175b2f9b7423195127",
+        "src/coding-task.ts": "dbc111312eb0c74f5b7aa97bd4765111fe4675acee03a6918240bcbc038066ef",
+        "src/cost.ts": "de15fdb5c8b6f6202cadce28f3077dae3f49014a3b8a781fa3cf3ddb714aabe2",
+        "src/engines.ts": "9c03847d8ed85d462ef8eae8bde6c36e23a27fe6458f9f9bc191c727d35964eb",
+        "src/harbor-test-seccomp.ts": "1be42a321cf46a7d99706d8ab7441f9a6e258390cfcb0856d4c6af076b3155d3",
+        "src/index.ts": "b417eb7f700dec1d78eb061c2179d96219cf984c26908272cc860a871d209aae",
+        "src/ledger-journal.ts": "2fd4ecd83a50c83a269735973bc6ca9d9a30684b704d104a4b055aa05b075bee",
+        "src/policy.ts": "afe485ff3e07c852453712a80dbc8e920247bf4ad15de7653baf75b4246609bc",
+        "src/probe-task.ts": "554a86d6b6516964e06aeb7ceea66fa15fbc6a2222b5f649d9231a69e4d2a68a",
+        "src/provider-history.ts": "f88d64f9ce624b6c2dc17d9cca28324046f62a79315fd3baf13d26aed2b0f31b",
+        "src/routing-context.ts": "d13cfd5672ea9692203647b38bfcc96283c29c401521f46adfd00f08d7697001",
+        "src/scope.ts": "54756a58309c63d137346fd1fe17682a8d1801fa2ff75ee818e71999354a5da9",
+        "src/subtask.ts": "4ba70316e8e977ba7bd821efd4cfbbdcca4cb9e29de0ab954ef48e524f83279e"
+      }
+    },
+    "provenanceFiles": {
+      "policy": "provenance/policy.json",
+      "sourcePolicy": "provenance/source-policy.json",
+      "seccomp": "provenance/seccomp.json",
+      "manifests": {
+        "adaptive_interval_merge": "provenance/manifests/adaptive_interval_merge.json"
+      },
+      "taskConfigs": {
+        "adaptive_interval_merge": "provenance/task-configs/adaptive_interval_merge.toml"
+      }
+    }
+  }
+}

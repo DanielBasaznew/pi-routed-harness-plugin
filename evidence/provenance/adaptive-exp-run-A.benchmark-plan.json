@@ -1,0 +1,11 @@
+{
+  "mode": "A",
+  "policySha256": "314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8",
+  "dockerSeccompSha256": "0ea29991ecf82375006a1ff508e3dab2fe55e4fd2cb8977baed7f860efe8e986",
+  "manifests": {
+    "adaptive_interval_merge": "4a8b6370656dfc8e9d5c481bbefab024021ecf00cf133870ca27e536da537296"
+  },
+  "taskConfigs": {
+    "adaptive_interval_merge": "4aae0202924ab5364355938f123b2319d51ff687f5f2c2df2be0e0ad8253d256"
+  }
+}
