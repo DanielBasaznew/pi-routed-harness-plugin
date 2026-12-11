@@ -6,10 +6,35 @@ const simpleTask = /^(?:(?:please|first)\s+)*(?:read|list|show|locate|find|summa
 const complexTask = /\b(?:refactor|migration|migrate|race condition|concurrency|deadlock|regression|cross-module|multiple files|root cause|architecture)\b/i;
 const testCommand = /^(?:pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|npm\s+(?:test|run\s+test)\b|(?:pnpm|yarn|bun|cargo|go)\s+test\b|node\s+--test\b|make\s+test\b)/;
 
+type ToolOutcomeRecord = { category?: unknown; executed?: unknown };
+
+function readToolOutcome(message: { details?: unknown; content?: unknown }) {
+  const details = message.details && typeof message.details === "object"
+    ? (message.details as { outcome?: ToolOutcomeRecord }).outcome
+    : undefined;
+  if (details && typeof details === "object") {
+    if (details.category === "policy_rejected" || details.category === "validation_error") return "rejected" as const;
+    if (details.category === "runtime_limit") return "runtime_limit" as const;
+    if (details.category === "execution_failed") return "execution_failed" as const;
+  }
+  const text = Array.isArray(message.content)
+    ? message.content.map((part) => (part && typeof part === "object" && (part as { type?: unknown }).type === "text"
+      ? String((part as { text?: unknown }).text ?? "") : "")).join(" ").trim()
+    : "";
+  if (text.startsWith("Coding task test is not allowed.") || text.startsWith("Coding mode permits only its workspace tools.")) {
+    return "rejected" as const;
+  }
+  if (text.startsWith("Sandboxed test could not run or exceeded its time or output limit.")) {
+    return "runtime_limit" as const;
+  }
+  return "failure" as const;
+}
+
 export function buildRoutingContext(
   request: Pick<ModelRouteRequest, "messages" | "previous" | "failed" | "reason">,
   economy: ModelRef,
   frontier: ModelRef,
+  previousFloorOverride = false,
 ): RoutingContext {
   const lastUser = request.messages.findLastIndex((message) => message.role === "user");
   const user = request.messages[lastUser];
@@ -28,10 +53,12 @@ export function buildRoutingContext(
         if (part.type !== "toolCall") continue;
         const command = part.arguments.command;
         const bash = part.name === "bash" && typeof command === "string" ? command.trim() : null;
+        const name = part.arguments.name;
+        const taskTest = part.name === "task_test" && typeof name === "string" && /^[a-z0-9_-]+$/i.test(name);
         calls.set(part.id, {
-          key: JSON.stringify([part.name, part.arguments]),
+          key: JSON.stringify([part.name, taskTest ? name : part.arguments]),
           // Treat compound shell commands as ambiguous, even if they mention a test runner.
-          test: bash !== null && !/[;&|<>\x60$\r\n]/.test(bash) && testCommand.test(bash),
+          test: taskTest || bash !== null && !/[;&|<>\x60$\r\n]/.test(bash) && testCommand.test(bash),
         });
       }
     } else if (message.role === "toolResult") {
@@ -39,8 +66,12 @@ export function buildRoutingContext(
       const call = calls.get(message.toolCallId);
       const key = call?.key ?? JSON.stringify(["unmatched", message.toolCallId]);
       if (message.isError) {
-        failures.set(key, { count: (failures.get(key)?.count ?? 0) + 1, test: call?.test ?? false });
-        recoveredTests.delete(key);
+        const classification = readToolOutcome(message);
+        if (classification !== "rejected") {
+          const isFailedTest = Boolean(call?.test) && classification !== "runtime_limit";
+          failures.set(key, { count: (failures.get(key)?.count ?? 0) + 1, test: isFailedTest });
+          recoveredTests.delete(key);
+        }
       } else if (failures.delete(key) && call?.test) {
         recoveredTests.add(key);
       }
@@ -54,6 +85,7 @@ export function buildRoutingContext(
     reason: request.reason,
     complexity,
     previousModel: previous ? { provider: previous.provider, id: previous.id, tier } : null,
+    ...(previousFloorOverride ? { previousFloorOverride: true } : {}),
     tools: {
       results,
       openFailures: open.length,

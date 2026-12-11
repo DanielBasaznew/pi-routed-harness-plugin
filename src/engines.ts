@@ -6,6 +6,7 @@ export interface RoutingContext {
   reason: RoutingReason;
   complexity: "simple" | "complex" | "unknown";
   previousModel: { provider: string; id: string; tier: Tier | null } | null;
+  previousFloorOverride?: boolean;
   tools: {
     results: number;
     openFailures: number;
@@ -45,7 +46,7 @@ function ruleRecommendation(context: RoutingContext): Recommendation {
     return { ...base, tier: "economy", thinkingLevel: "low", confidence: 0.8,
       reason: "A previously failing test command succeeded and no observed failure remains open." };
   }
-  if (reason !== "user" && previousModel?.tier) {
+  if (reason !== "user" && previousModel?.tier && !context.previousFloorOverride) {
     return { ...base, tier: previousModel.tier, thinkingLevel: "medium", confidence: 0.55,
       reason: "Continue on the previous tier while evidence for a change is limited." };
   }
@@ -61,7 +62,7 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
   const { complexity, previousModel, reason, tools } = context;
   const complexityScore = { simple: 0, unknown: 2, complex: 4 }[complexity];
   const recovery = tools.recoveredTestCommands > 0 && tools.openFailures === 0;
-  const continuity = reason !== "user" && previousModel?.tier === "frontier" ? 1 : 0;
+  const continuity = reason !== "user" && previousModel?.tier === "frontier" && !context.previousFloorOverride ? 1 : 0;
   const score = Math.max(0, complexityScore + Math.min(tools.openFailures, 2)
     + 3 * Number(tools.failedTestCommands > 0) + 2 * Number(tools.repeatedFailures > 0)
     + continuity - 2 * Number(recovery));

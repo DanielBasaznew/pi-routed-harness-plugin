@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -154,4 +154,32 @@ test("budget exhaustion, unknown spending, latency and prices reject unsafe prop
   assert.ok(decide("rules", { unknownLatency: true }).evidence.preDispatch[0].rejectedBy.includes("latency_unknown"));
   assert.ok(decide("rules", { rates: null }).evidence.preDispatch[0].rejectedBy.includes("switch_cost_unknown"));
   assert.equal(decide("rules", { configOverrides: { rateCards: [{ ...synthetic, cacheRead: -1 }] } }).status, "blocked");
+});
+
+test("separate tuning policy enables read caching with explicit 300s TTL and keeps baseline snapshots intact", () => {
+  const tuned = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const parsed = parsePolicy(tuned);
+  assert.ok(parsed.config, "expected valid tuning policy");
+  assert.equal(parsed.config.rateCards.length, 2);
+  for (const card of parsed.config.rateCards) {
+    assert.equal(card.cacheMode, "read");
+    assert.equal(card.ttlMs, 300000);
+    assert.match(card.source, /300000 ms/);
+  }
+  const gptCard = parsed.config.rateCards.find((card) => card.model === "openai-codex/gpt-6.2-sol");
+  const geminiCard = parsed.config.rateCards.find((card) => card.model === "google/gemini-3.5-flash-lite");
+  const gptWarm = estimateCall({ model: gptCard.model, thinking: "medium" }, prefix,
+    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, gptCard, 1000);
+  const gptHigh = estimateCall({ model: gptCard.model, thinking: "high" }, prefix,
+    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, gptCard, 1000);
+  const geminiCold = estimateCall({ model: geminiCard.model, thinking: "low" }, prefix,
+    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, geminiCard, 1000);
+  assert.equal(gptWarm.cacheAssumption, "observed_prefix_reuse");
+  assert.equal(gptHigh.cacheAssumption, "unknown_compatibility");
+  assert.equal(geminiCold.cacheAssumption, "unknown_compatibility");
+  const delta = compareCalls(gptWarm, geminiCold, geminiCard);
+  assert.equal(delta.lostReadTokens, 900);
+  assert.ok(delta.cacheLossUsd > 0);
+  const draft = JSON.parse(readFileSync(new URL("../evidence/integration-probe/step-7c-policy.draft.json", import.meta.url), "utf8"));
+  assert.ok(draft.rateCards.every((card) => card.cacheMode === "none"));
 });

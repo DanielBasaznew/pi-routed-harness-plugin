@@ -21,6 +21,17 @@ export function classifyScope(paths: readonly string[] | null, prefixes: readonl
   return paths.some((path) => prefixes.some((prefix) => contains(prefix, path))) ? "sensitive" : "ordinary";
 }
 
+export function classifyConfinedScope(
+  paths: readonly string[] | null,
+  prefixes: readonly string[],
+  directoryRoots: readonly string[] = [],
+): Scope {
+  if (!paths?.length || !paths.every(validPath) || !directoryRoots.every(validPath)) return "unknown";
+  const hasSensitive = paths.some((path) => prefixes.some((prefix) => contains(prefix, path)))
+    || directoryRoots.some((root) => prefixes.some((prefix) => contains(prefix, root) || contains(root, prefix)));
+  return hasSensitive ? "sensitive" : "ordinary";
+}
+
 /** The fixed integration probe may read only the workspace README. */
 export function isProbeRead(tool: string, input: Record<string, unknown>, cwd: string): boolean {
   if (tool !== "read" || typeof input.path !== "string") return false;
@@ -69,6 +80,14 @@ export class ScopeTracker {
     } catch {
       this.markUnknown();
     }
+  }
+
+  observeVerified(paths: readonly string[] | null): void {
+    this.observedActions++;
+    const classification = classifyScope(paths, this.prefixes);
+    if (classification === "sensitive") this.scope = "sensitive";
+    else if (classification === "unknown") this.markUnknown();
+    else if (this.scope !== "sensitive" && this.opaqueActions === 0) this.scope = "ordinary";
   }
 
   private markUnknown(): void {
