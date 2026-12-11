@@ -1,6 +1,6 @@
 # TRP2 Week 1: The Routed Harness
 
-Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`) evaluated via Harbor on SWE-rebench.
+Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`) targeting SWE-rebench evaluation through Harbor.
 
 ## Repository Structure
 
@@ -24,8 +24,8 @@ Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`)
 
 ## Setup & Versions
 - Pi (`@earendil-works/pi-coding-agent`): 1.8.0
-- Harbor: TBD
-- Agent Adapter: TBD
+- Harbor: 0.28.0
+- Agent adapter: `harbor_adapter:RoutedHarnessPi`
 
 ## Step 2 integration probe
 
@@ -102,3 +102,41 @@ Use `/route` in Pi to inspect the last decision and `/route off` to pin the auth
 ## Step 7C hosted verification
 
 The opt-in reference-cost probe passed with the weighted engine. Pi dispatched Gemini at low effort, blocked a protected sentinel read, and switched to Sol at medium effort under the shared policy. The receipt reconciled both calls at published reference prices. [Verification notes](evidence/integration-probe/step-7c.md) · [Sanitized trace](evidence/integration-probe/step-7c-live.jsonl)
+
+## Harbor synthetic integration
+
+The local, no-network smoke passed through Harbor 0.28.0 and Pi 1.8.0. It verifies extension loading, the protected-scope override, and host artifact export with in-process fixture providers. [Reproduction command and evidence](harbor_smoke/README.md)
+
+## Step 8 hosted Harbor practice
+
+The repository-owned CommonJS repair passed with reward 1.0, verified sandbox execution, and exported accounting for three GPT-6.2 Sol dispatches. The settled $0.004426 is a reference estimate. Benchmark readiness still depends on repository-scale confined tools, comparable A/B/Best entry points, and paid-price evidence. [Trial evidence](evidence/integration-probe/README.md#step-8d-hosted-harbor-practice) · [Step 9 prerequisites](HANDOVER.md#before-step-9)
+
+## Local coding-task mode
+
+Run a single task with the locked Pi installation and Linux Bubblewrap at `/usr/bin/bwrap`. The launcher uses an ephemeral Pi configuration, an empty credential environment, and the local `routed-harness/coding` virtual model. Project discovery, MCP, and shell tools are disabled.
+
+```bash
+node scripts/local-coding-task.mjs WORKSPACE MANIFEST POLICY NEW_ARTIFACT_DIR LOCAL_PROVIDER "Task instruction"
+```
+
+The operator supplies a trusted local provider extension using the `routed-harness-local-coding` API identifier, a routing policy with a positive task cost ceiling and bounded rates, and a manifest such as:
+
+```json
+{
+  "read": ["answer.cjs", "check.cjs"],
+  "edit": ["answer.cjs"],
+  "tests": { "check": "check.cjs" },
+  "deadlineMs": 10000,
+  "maxTurns": 4
+}
+```
+
+Paths are exact and relative to the workspace. Include each test dependency in `read`, and keep credentials, independent verifier files, provider code, policy, manifest, and artifacts outside the workspace. The operator controls the workspace and its parent directories for the run. Task edits target allowlisted regular files. Each named test runs with Node in a new filesystem and network namespace with only its read-only allowlisted snapshot and the Node runtime mounted. If Bubblewrap cannot start the sandbox, the test fails closed.
+
+Every dispatch, including a retry, counts against the turn limit and passes the shared routing policy. Unknown scope receives the sensitive-work floor. The deadline bounds tools and aborts the agent operation. The launcher exports `trace.jsonl` and `ledger/` to the new artifact directory. The reference probe retains its README-only tools and two-call limit.
+
+Run the repository-owned synthetic smoke on a host that permits Bubblewrap user and network namespaces:
+
+```bash
+ROUTED_HARNESS_VERIFY_SANDBOX=1 node --test tests/coding-task.test.mjs
+```
