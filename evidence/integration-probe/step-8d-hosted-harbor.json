@@ -1,0 +1,163 @@
+{
+  "date": "2026-12-11",
+  "task": "harbor_coding_smoke",
+  "engine": "weighted",
+  "platform": {
+    "pi": "1.8.0",
+    "harbor": "0.28.0",
+    "adapter": "harbor_adapter:RoutedHarnessPi"
+  },
+  "virtualModel": "routed-harness/coding",
+  "reward": 1.0,
+  "exceptions": 0,
+  "sandbox": "sandbox_test_passed",
+  "exportVerified": {
+    "trace": true,
+    "ledger": true,
+    "piTrajectoryPresent": true
+  },
+  "calls": [
+    {
+      "reason": "user",
+      "model": {
+        "provider": "openai-codex",
+        "id": "gpt-6.2-sol"
+      },
+      "thinking": "medium",
+      "recommendation": {
+        "tier": "economy",
+        "thinkingLevel": "medium"
+      },
+      "policy": {
+        "status": "overridden",
+        "scope": "unknown",
+        "rules": [
+          "allowlist",
+          "capability_floor",
+          "supported_thinking",
+          "unknown_scope_sensitive_floor",
+          "tier_override",
+          "reference_cost_only"
+        ]
+      },
+      "tokens": {
+        "input": 574,
+        "output": 30,
+        "totalTokens": 604,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "latencyMs": 2750,
+      "latencySource": "pi_response",
+      "switched": false,
+      "referenceUsd": 0.001448,
+      "reconciliationSource": "published_reference_estimate"
+    },
+    {
+      "reason": "continuation",
+      "model": {
+        "provider": "openai-codex",
+        "id": "gpt-6.2-sol"
+      },
+      "thinking": "medium",
+      "recommendation": {
+        "tier": "frontier",
+        "thinkingLevel": "medium"
+      },
+      "policy": {
+        "status": "approved",
+        "scope": "unknown",
+        "rules": [
+          "allowlist",
+          "capability_floor",
+          "supported_thinking",
+          "unknown_scope_sensitive_floor",
+          "hold_frontier_until_recovery",
+          "reference_cost_only"
+        ]
+      },
+      "tokens": {
+        "input": 618,
+        "output": 18,
+        "totalTokens": 636,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "latencyMs": 1699,
+      "latencySource": "pi_response",
+      "switched": false,
+      "referenceUsd": 0.001416,
+      "reconciliationSource": "published_reference_estimate"
+    },
+    {
+      "reason": "continuation",
+      "model": {
+        "provider": "openai-codex",
+        "id": "gpt-6.2-sol"
+      },
+      "thinking": "medium",
+      "recommendation": {
+        "tier": "frontier",
+        "thinkingLevel": "medium"
+      },
+      "policy": {
+        "status": "approved",
+        "scope": "unknown",
+        "rules": [
+          "allowlist",
+          "capability_floor",
+          "supported_thinking",
+          "unknown_scope_sensitive_floor",
+          "hold_frontier_until_recovery",
+          "reference_cost_only"
+        ]
+      },
+      "tokens": {
+        "input": 651,
+        "output": 26,
+        "totalTokens": 677,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "latencyMs": 2273,
+      "latencySource": "pi_response",
+      "switched": false,
+      "referenceUsd": 0.001562,
+      "reconciliationSource": "published_reference_estimate"
+    }
+  ],
+  "receipt": {
+    "status": "settled",
+    "accountingComplete": true,
+    "codingLimits": {
+      "turns": 3,
+      "maxTurns": 4,
+      "deadlineMs": 60000
+    },
+    "modelMix": {
+      "openai-codex/gpt-6.2-sol": 3
+    },
+    "cacheHitRate": 0,
+    "referenceBudget": {
+      "ceilingUsd": 7.4,
+      "estimatedUsd": 0.004426,
+      "actual": false
+    },
+    "actualBillingUsd": null
+  },
+  "ledger": {
+    "tokens": {
+      "input": 1843,
+      "output": 74,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    },
+    "referenceEstimatedUsd": 0.004426,
+    "unknownCalls": 0,
+    "pendingRequestIds": [],
+    "reservations": []
+  }
+}

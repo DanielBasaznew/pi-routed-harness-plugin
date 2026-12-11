@@ -1,0 +1,22 @@
+{
+  "kind": "synthetic_offline_harbor_smoke",
+  "harborVersion": "0.28.0",
+  "piVersion": "1.8.0",
+  "task": "harbor_smoke",
+  "reward": 1,
+  "exception": false,
+  "runId": "42826952-458c-4b94-8b4f-6d5a7a814045",
+  "taskId": "7fa4f8f2-f6f9-4203-a5c3-392f37761179",
+  "harborTrajectoryCreated": true,
+  "artifactExport": [
+    {
+      "source": "/logs/artifacts",
+      "destination": "artifacts/logs/artifacts",
+      "type": "directory",
+      "status": "ok",
+      "service": null,
+      "exclude": []
+    }
+  ],
+  "ledgerMatchedReceipt": true
+}
