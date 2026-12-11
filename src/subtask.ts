@@ -2,12 +2,22 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { compareCalls, estimateCall, parseRateCard, projectPrefix, type BudgetSnapshot, type LatencyEstimate, type RateCard, type TaskBudget } from "./cost.ts";
-import type { RoutingEngine } from "./engines.ts";
-import { evaluatePolicy, type PolicyDecision, type PolicyInput } from "./policy.ts";
+import type { RoutingEngine, WorkType } from "./engines.ts";
+import { evaluatePolicy, type PolicyDecision, type PolicyInput, type PolicyModel } from "./policy.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath } from "./scope.ts";
 
 const childSystem = "Complete the bounded subtask using only the supplied text and snapshots. Return a concise text result.";
+const childDocPattern = /^(?:(?:please|first)\s+)*(?:summarize|summarise|document|draft|explain|describe)\b|\b(?:summary|documentation|docs|docstring|notes?|changelog|review)\b/i;
+const childExplorePattern = /^(?:(?:please|first)\s+)*(?:read|list|show|locate|find|search|inspect|identify|extract|check)\b/i;
+
+function classifySubtaskWorkType(spec: SubtaskSpec, scope: "ordinary" | "sensitive" | "unknown"): WorkType {
+  if (scope === "sensitive") return "sensitive";
+  const text = `${spec.reason} ${spec.instructions}`.trim();
+  if (childDocPattern.test(text)) return "summarization_documentation";
+  if (childExplorePattern.test(text)) return "routine_exploration";
+  return "unknown";
+}
 
 export interface SubtaskSpec {
   reason: string;
@@ -64,13 +74,12 @@ export function planSubtask(spec: SubtaskSpec, input: {
 }) {
   const context = freshContext(spec);
   const tools = { results: 0, openFailures: 0, failedTestCommands: 0, repeatedFailures: 0, recoveredTestCommands: 0 };
-  const recommendation = input.engine?.recommend({ reason: "user", complexity: "unknown", previousModel: null, tools }) ?? null;
   const sensitive = classifyScope(spec.files.map(({ path }) => path), input.configState.config?.sensitive.pathPrefixes ?? []);
   const trustedOrdinary = Boolean(
-    input.enforce?.referenceProbe
+    ((input.enforce?.referenceProbe && spec.context === "")
+      || (input.enforce?.codingTask && input.trustedPaths?.length))
     && input.trustedPaths?.length
-    && spec.files.length > 0
-    && spec.context === ""
+    && (input.enforce?.codingTask || spec.files.length > 0)
     && spec.files.every(({ path }) => input.trustedPaths!.includes(path))
     && sensitive === "ordinary"
     && input.scope?.classification !== "sensitive"
@@ -83,6 +92,10 @@ export function planSubtask(spec: SubtaskSpec, input: {
     observedActions: input.scope?.observedActions ?? 0,
     opaqueActions: input.scope?.opaqueActions ?? 0,
   };
+  const workType = classifySubtaskWorkType(spec, observedScope.classification);
+  const recommendation = input.engine?.recommend({
+    reason: "user", complexity: "unknown", scope: observedScope.classification, workType, previousModel: null, tools,
+  }) ?? null;
   const prefix = projectPrefix([context.systemPrompt, ...context.messages]);
   const candidates = input.candidates.filter(({ physical }) => physical.api !== "pi-virtual");
   const policy = evaluatePolicy({
@@ -93,7 +106,7 @@ export function planSubtask(spec: SubtaskSpec, input: {
     assess(model, level) {
       const key = `${model.provider}/${model.id}`;
       const child = candidates.find(({ physical }) => physical.provider === model.provider && physical.id === model.id);
-      const rate = child?.rates && { ...child.rates, outputTokens: spec.maxOutputTokens };
+      const rate = child?.rates && { ...child.rates, outputTokens: spec.maxOutputTokens, outputTokensByThinking: undefined };
       const window = child?.physical.contextWindow;
       const estimate = rate && window && window > 0 && spec.maxOutputTokens <= (child?.physical.maxTokens ?? 0)
         ? estimateCall({ model: key, thinking: level }, prefix, null, rate, performance.now()) : null;
@@ -112,6 +125,72 @@ export function planSubtask(spec: SubtaskSpec, input: {
     },
   });
   return { context, policy };
+}
+
+export interface DelegationComparison {
+  economical: boolean;
+  childProposedCostUsd: number | null;
+  returnToParentCostUsd: number | null;
+  delegationTotalUsd: number | null;
+  directParentEstimatedUsd: number | null;
+  netSavingsUsd: number | null;
+  reason: string;
+}
+
+export function compareDelegationEconomics(input: {
+  spec: SubtaskSpec;
+  policy: PolicyDecision;
+  parentModel: PolicyModel | null;
+  parentRates: RateCard | undefined;
+}): DelegationComparison {
+  const approved = input.policy.approved;
+  if (!approved) {
+    return {
+      economical: false, childProposedCostUsd: null, returnToParentCostUsd: null,
+      delegationTotalUsd: null, directParentEstimatedUsd: null, netSavingsUsd: null,
+      reason: "no approved child model",
+    };
+  }
+  const approvedKey = `${approved.model.provider}/${approved.model.id}`;
+  const pre = input.policy.evidence.preDispatch.find((entry) =>
+    entry.model === approvedKey && (entry.thinkingLevel === undefined || entry.thinkingLevel === approved.thinkingLevel));
+  const childProposedCostUsd = pre?.assessment?.economics.proposed?.cost.totalUsd ?? null;
+  if (!input.parentModel || !input.parentRates || childProposedCostUsd === null) {
+    return {
+      economical: childProposedCostUsd !== null,
+      childProposedCostUsd, returnToParentCostUsd: null,
+      delegationTotalUsd: childProposedCostUsd, directParentEstimatedUsd: null, netSavingsUsd: null,
+      reason: childProposedCostUsd === null ? "missing child cost estimate" : "parent comparison rates unavailable",
+    };
+  }
+  const payloadBytes = Buffer.byteLength(input.spec.instructions) + Buffer.byteLength(input.spec.context)
+    + input.spec.files.reduce((sum, file) => sum + Buffer.byteLength(file.path) + Buffer.byteLength(file.content), 0);
+  const directInputTokens = Math.max(1, Math.ceil(payloadBytes / 3));
+  const expectedOutputTokens = input.spec.maxOutputTokens;
+  const directParentEstimatedUsd = (directInputTokens * input.parentRates.input
+    + expectedOutputTokens * input.parentRates.output) / 1e6;
+  const returnToParentCostUsd = (expectedOutputTokens * input.parentRates.input) / 1e6;
+  const delegationTotalUsd = childProposedCostUsd + returnToParentCostUsd;
+  const netSavingsUsd = directParentEstimatedUsd - delegationTotalUsd;
+  if (input.parentModel.tier === "economy" && approved.model.tier === "economy" && directInputTokens < 1024) {
+    return {
+      economical: false, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      directParentEstimatedUsd, netSavingsUsd,
+      reason: "parent is already on the economy tier with lower marginal cost than cold delegation",
+    };
+  }
+  if (netSavingsUsd <= 0) {
+    return {
+      economical: false, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      directParentEstimatedUsd, netSavingsUsd,
+      reason: "direct execution on the current model is estimated cheaper or equal to cold child delegation",
+    };
+  }
+  return {
+    economical: true, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+    directParentEstimatedUsd, netSavingsUsd,
+    reason: "fresh-context economy delegation saves estimated cost relative to direct parent execution",
+  };
 }
 
 type ChildStream = (model: Model<Api>, context: Context, options: ModelsSimpleStreamOptions) =>

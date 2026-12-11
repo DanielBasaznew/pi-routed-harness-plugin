@@ -408,3 +408,268 @@ test("reference-mode hosted /delegate probe runs GPT-6.2 Sol parent then reconci
   assert.equal(sensitiveChild.selected.model.provider, "openai-codex");
   assert.equal(rawTrace.includes("# TRP2 Week 1: The Routed Harness"), false);
 });
+
+test("coding task_delegate delegates economical ordinary work, blocks uneconomical/recursive/pinned/sensitive abuse, and reconciles parent budget", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "router-coding-delegate-"));
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const manifestPath = join(dir, "manifest.json");
+  const policyPath = join(dir, "policy.json");
+  const tracePath = join(dir, "trace.jsonl");
+  const ledgerDir = join(dir, "ledger");
+  mkdtempSync;
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(ledgerDir);
+  mkdirSync(join(dir, "src"));
+  mkdirSync(join(dir, "payments"));
+  writeFileSync(join(dir, "src/notes.md"), "# Architecture\nDetails about interval merging.\n");
+  writeFileSync(join(dir, "payments/ledger.ts"), "export const secret = 1;\n");
+  writeFileSync(manifestPath, JSON.stringify({
+    read: ["src/notes.md"],
+    edit: [],
+    repository: { readRoots: ["payments"], editRoots: [] },
+    tests: {},
+    deadlineMs: 30_000,
+    maxTurns: 10,
+  }));
+  writeFileSync(policyPath, JSON.stringify({
+    ...tunedPolicy,
+    latencyTargetMs: 10_000,
+    referenceCostCeilingUsd: 0.25,
+    latencyBaselines: [
+      { provider: "google", id: "gemini-3.5-flash-lite", thinkingLevel: "low", estimatedMs: 500, samples: 1 },
+      { provider: "openai-codex", id: "gpt-6.2-sol", thinkingLevel: "medium", estimatedMs: 1500, samples: 1 },
+      { provider: "openai-codex", id: "gpt-6.2-sol", thinkingLevel: "low", estimatedMs: 1000, samples: 1 },
+    ],
+  }));
+
+  const envVars = [
+    "ROUTED_HARNESS_MODE", "ROUTED_HARNESS_HOSTED_CODING", "ROUTED_HARNESS_HARBOR", "ROUTED_HARNESS_BENCHMARK_MODE",
+    "ROUTED_HARNESS_ENGINE", "ROUTED_HARNESS_TASK_MANIFEST", "ROUTED_HARNESS_POLICY",
+    "ROUTED_HARNESS_TRACE", "ROUTED_HARNESS_LEDGER_DIR",
+  ];
+  const saved = Object.fromEntries(envVars.map((name) => [name, process.env[name]]));
+  const setupSession = (mode = "Best") => {
+    process.env.ROUTED_HARNESS_MODE = "coding";
+    process.env.ROUTED_HARNESS_HOSTED_CODING = "1";
+    process.env.ROUTED_HARNESS_HARBOR = "1";
+    process.env.ROUTED_HARNESS_BENCHMARK_MODE = mode;
+    process.env.ROUTED_HARNESS_ENGINE = "weighted";
+    process.env.ROUTED_HARNESS_TASK_MANIFEST = manifestPath;
+    process.env.ROUTED_HARNESS_POLICY = policyPath;
+    process.env.ROUTED_HARNESS_TRACE = tracePath;
+    process.env.ROUTED_HARNESS_LEDGER_DIR = ledgerDir;
+  };
+  setupSession("Best");
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const gpt = { provider: "openai-codex", id: "gpt-6.2-sol", reasoning: true, contextWindow: 4000, maxTokens: 1024,
+    api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" };
+  const gemini = { provider: "google", id: "gemini-3.5-flash-lite", reasoning: true, contextWindow: 4000, maxTokens: 1024,
+    api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" };
+
+  function makeHarness(benchmarkMode = "Best") {
+    setupSession(benchmarkMode);
+    const handlers = new Map();
+    const virtuals = new Map();
+    const tools = new Map();
+    extension({
+      on: (name, fn) => handlers.set(name, fn),
+      registerVirtualModel: (def) => virtuals.set(def.id, def.route),
+      registerCommand: () => {},
+      registerTool: (tool) => tools.set(tool.name, tool),
+      setActiveTools: () => {},
+      getSettings: () => ({ transport: "sse", retry: { enabled: false, provider: { maxRetries: 0 } } }),
+    });
+    let streamCalls = 0;
+    let lastChildContext = null;
+    let triggerNested = false;
+    const ctx = {
+      cwd: dir,
+      mode: "json",
+      hasUI: false,
+      model: { provider: "routed-harness", id: "coding" },
+      abort: () => {},
+      isIdle: () => true,
+      modelRegistry: {
+        find: (provider, id) => [gpt, gemini].find((m) => m.provider === provider && m.id === id),
+        hasConfiguredAuth: () => true,
+        streamSimple(target, context, options) {
+          streamCalls += 1;
+          lastChildContext = context;
+          const stream = createAssistantMessageEventStream();
+          queueMicrotask(async () => {
+            if (triggerNested) {
+              triggerNested = false;
+              const nested = await tools.get("task_delegate").execute("nested", {
+                reason: "nested", instructions: "Try nested", context: "",
+                files: [{ path: "src/notes.md", content: "x" }], maxOutputTokens: 64, timeoutMs: 2000,
+              }, undefined, undefined, ctx);
+              assert.equal(nested.isError, true);
+              assert.match(nested.content[0].text, /Recursive delegation is disabled/);
+            }
+            if (target.provider === "google") {
+              await options.onProviderStreamEvent({ responseId: "gem-child-1" }, target);
+            } else {
+              options.onResponse({ status: 200 });
+            }
+            stream.push({
+              type: "done",
+              reason: "stop",
+              message: {
+                role: "assistant",
+                provider: target.provider,
+                model: target.id,
+                api: target.api,
+                stopReason: "stop",
+                responseId: "gem-child-1",
+                durationMs: 30,
+                content: [{ type: "text", text: "Concise extraction result." }],
+                usage: { input: 240, output: 45, cacheRead: 0, cacheWrite: 0, totalTokens: 285 },
+              },
+            });
+            stream.end();
+          });
+          return stream;
+        },
+      },
+    };
+    handlers.get("session_start")({}, ctx);
+    t.after(() => handlers.get("session_shutdown")());
+    return {
+      handlers, virtuals, tools, ctx,
+      getStreamCalls: () => streamCalls,
+      getLastChildContext: () => lastChildContext,
+      setTriggerNested: (v) => { triggerNested = v; },
+    };
+  }
+
+  // 1. Frontier parent delegates ordinary summarization subtask to Gemini@low cleanly with recursion blocked.
+  const best = makeHarness("Best");
+  const parentPrompt = { role: "user", content: "Refactor the complex interval merge architecture in src/notes.md." };
+  const route1 = best.virtuals.get("coding")({ reason: "user", messages: [parentPrompt], thinkingLevel: "medium" }, best.ctx);
+  assert.equal(route1.model.id, "gpt-6.2-sol");
+  best.handlers.get("after_provider_response")({ status: 200 });
+  best.handlers.get("message_end")({
+    message: {
+      role: "assistant", provider: "openai-codex", model: "gpt-6.2-sol", thinkingLevel: "medium",
+      stopReason: "toolUse", durationMs: 60,
+      content: [{ type: "toolCall", id: "del-1", name: "task_delegate", arguments: {} }],
+      usage: { input: 500, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 580 },
+    },
+  });
+
+  best.setTriggerNested(true);
+  const delOk = await best.tools.get("task_delegate").execute("del-1", {
+    reason: "summarize notes",
+    instructions: "Summarize key interval rules from src/notes.md",
+    context: "Ordinary docs helper",
+    files: [{ path: "src/notes.md", content: "# Architecture\n".repeat(40) }],
+    maxOutputTokens: 256,
+    timeoutMs: 5000,
+  }, undefined, undefined, best.ctx);
+  assert.equal(delOk.isError, undefined);
+  assert.equal(delOk.content[0].text, "Concise extraction result.");
+  assert.equal(delOk.details.model, "google/gemini-3.5-flash-lite");
+  assert.equal(delOk.details.thinkingLevel, "low");
+  assert.equal(delOk.details.comparison.economical, true);
+  assert.ok(delOk.details.comparison.netSavingsUsd > 0);
+  assert.equal(best.getStreamCalls(), 1);
+  assert.equal(best.getLastChildContext().messages.length, 1);
+  assert.deepEqual(best.getLastChildContext().tools, []);
+
+  // Sensitive snapshot forces frontier floor -> same tier -> uneconomical vs direct parent -> skipped without child call!
+  const sensitiveSkip = await best.tools.get("task_delegate").execute("del-2", {
+    reason: "inspect payments",
+    instructions: "Summarize payments file",
+    context: "",
+    files: [{ path: "payments/ledger.ts", content: "export const secret = 1;\n".repeat(10) }],
+    maxOutputTokens: 256,
+    timeoutMs: 5000,
+  }, undefined, undefined, best.ctx);
+  assert.equal(sensitiveSkip.isError, true);
+  assert.equal(sensitiveSkip.details.outcome.category, "policy_rejected");
+  assert.equal(best.getStreamCalls(), 1);
+
+  // Settle and verify parent+child accounting reconciliation & delegation summary in task_receipt.
+  best.handlers.get("agent_settled")({ aborted: false });
+  const events = readFileSync(tracePath, "utf8").trim().split("\n").map(JSON.parse);
+  const completedSubtask = events.find((e) => e.type === "subtask" && e.status === "completed");
+  assert.ok(completedSubtask);
+  assert.equal(completedSubtask.delegationReason, "autonomous_tool");
+  assert.equal(completedSubtask.fresh.parentMessagesCopied, 0);
+  assert.ok(completedSubtask.costUsd === undefined && completedSubtask.reconciliation.costUsd > 0);
+  const receipt = events.at(-1);
+  assert.equal(receipt.type, "task_receipt");
+  assert.equal(receipt.accountingComplete, true);
+  assert.equal(receipt.delegations.count, 1);
+  assert.equal(receipt.delegations.completed, 1);
+  assert.equal(receipt.budget.tokens.input, 500 + 240);
+  assert.equal(receipt.budget.tokens.output, 80 + 45);
+
+  // 2. Pinned benchmark mode A disables autonomous delegation cleanly while exposing identical tool schema.
+  const pinnedA = makeHarness("A");
+  const pinnedRes = await pinnedA.tools.get("task_delegate").execute("del-pin", {
+    reason: "summarize notes",
+    instructions: "Summarize src/notes.md",
+    context: "",
+    files: [{ path: "src/notes.md", content: "hello" }],
+    maxOutputTokens: 128,
+    timeoutMs: 5000,
+  }, undefined, undefined, pinnedA.ctx);
+  assert.equal(pinnedRes.isError, true);
+  assert.equal(pinnedRes.details.outcome.category, "policy_rejected");
+  assert.match(pinnedRes.content[0].text, /pinned/);
+  assert.equal(pinnedA.getStreamCalls(), 0);
+
+  // 3. Parent already on economy (ordinary manifest) skips cold same-tier delegation as uneconomical, and escaping path poisons scope.
+  const ordinaryManifest = join(dir, "ordinary-manifest.json");
+  writeFileSync(ordinaryManifest, JSON.stringify({
+    verifiedScope: "ordinary",
+    read: ["src/notes.md"], edit: [], repository: { readRoots: ["src"], editRoots: [] },
+    tests: {}, deadlineMs: 30_000, maxTurns: 10,
+  }));
+  const econParent = makeHarness("Best");
+  process.env.ROUTED_HARNESS_TASK_MANIFEST = ordinaryManifest;
+  econParent.handlers.get("session_start")({}, econParent.ctx);
+  const routeEcon = econParent.virtuals.get("coding")({
+    reason: "user", messages: [{ role: "user", content: "Read src/notes.md and summarize it." }], thinkingLevel: "low",
+  }, econParent.ctx);
+  assert.equal(routeEcon.model.id, "gemini-3.5-flash-lite");
+  await econParent.handlers.get("provider_stream_event")({ provider: "google", model: "gemini-3.5-flash-lite", data: { responseId: "gem-par-1" } });
+  econParent.handlers.get("message_end")({
+    message: {
+      role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", thinkingLevel: "low",
+      stopReason: "toolUse", responseId: "gem-par-1", durationMs: 20,
+      content: [{ type: "toolCall", id: "del-econ", name: "task_delegate", arguments: {} }],
+      usage: { input: 200, output: 30, cacheRead: 0, cacheWrite: 0, totalTokens: 230 },
+    },
+  });
+  const skipSameTier = await econParent.tools.get("task_delegate").execute("del-econ", {
+    reason: "summarize notes",
+    instructions: "Summarize src/notes.md",
+    context: "",
+    files: [{ path: "src/notes.md", content: "short note" }],
+    maxOutputTokens: 128,
+    timeoutMs: 5000,
+  }, undefined, undefined, econParent.ctx);
+  assert.equal(skipSameTier.isError, true);
+  assert.equal(skipSameTier.details.comparison.economical, false);
+  assert.equal(econParent.getStreamCalls(), 0);
+
+  const escapeAttempt = await econParent.tools.get("task_delegate").execute("del-escape", {
+    reason: "escape",
+    instructions: "Read secret",
+    context: "",
+    files: [{ path: ".env", content: "SECRET=1" }],
+    maxOutputTokens: 128,
+    timeoutMs: 5000,
+  }, undefined, undefined, econParent.ctx);
+  assert.equal(escapeAttempt.isError, true);
+  assert.equal(escapeAttempt.details.outcome.category, "policy_rejected");
+});

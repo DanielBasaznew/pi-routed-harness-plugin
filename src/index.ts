@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-import type { ExtensionAPI, ExtensionVirtualModel, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionToolContext, ExtensionVirtualModel, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 import { selectEngine, type Recommendation } from "./engines.ts";
-import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision } from "./policy.ts";
+import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision, type PolicyModel } from "./policy.ts";
 import { buildRoutingContext } from "./routing-context.ts";
-import { compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget, type CacheState, type CallIdentity, type ReportedUsage } from "./cost.ts";
+import { compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget, type CacheState, type CallIdentity, type OutputTokenBasis, type ReportedUsage } from "./cost.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { isProbeRead, ScopeTracker } from "./scope.ts";
-import { parseSubtask, planSubtask, runBoundedChild } from "./subtask.ts";
+import { compareDelegationEconomics, parseSubtask, planSubtask, runBoundedChild, type SubtaskSpec } from "./subtask.ts";
 import { createLedgerJournal } from "./ledger-journal.ts";
 import { crossProviderTask, delegateParentTask, readmeTask } from "./probe-task.ts";
-import { CodingTask, codingTools, installCodingTools, installTaskTestTool, localCodingApi } from "./coding-task.ts";
+import { CodingTask, CodingToolError, codingTools, installCodingTools, installTaskTestTool, localCodingApi } from "./coding-task.ts";
 
 export { readmeTask } from "./probe-task.ts";
 
@@ -141,7 +142,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   };
   let routingOff = false;
   let latest: { mode: string; summary: string; taskId: string } | undefined;
-  let taskCalls: { model: string; pinnedEstimateUsd: number | null; reportedUsd: number | null }[] = [];
+  let taskCalls: { model: string; pinnedEstimateUsd: number | null; reportedUsd: number | null; outputTokenBasis: OutputTokenBasis | null }[] = [];
   let taskStatus = "settled";
   let taskTouched = false;
   let referenceRequests = 0;
@@ -149,6 +150,17 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   let codingInitFailure: { phase: string; reason: string } | undefined;
   let unverifiedCodingFloorOverride = false;
   let frontierEscalated = false;
+  let latestRoutedModel: PolicyModel | null = null;
+  let activeDelegations = 0;
+  let taskDelegations: {
+    subtaskId: string;
+    model: string;
+    thinkingLevel: string;
+    status: string;
+    costUsd: number | null;
+    directParentEstimatedUsd: number | null;
+    netSavingsUsd: number | null;
+  }[] = [];
   const getCodingTask = () => {
     if (!codingTask) {
       const detail = codingInitFailure ? ` (${codingInitFailure.phase}: ${codingInitFailure.reason})` : "";
@@ -167,20 +179,33 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     if (tracePath) appendFileSync(tracePath, JSON.stringify({ runId, rule, ...record }) + "\n", { mode: 0o600 });
   }
 
-  function makeCall(request: ModelRouteRequest, selected: ModelRef, recommendation: Recommendation | undefined,
-    policy: PolicyDecision | undefined, probeEstimate: ReturnType<typeof compareCalls>,
-    latencyEstimate: ReturnType<LatencyHistory["estimate"]>, pinnedEstimateUsd: number | null) {
-    const previous = request.failed?.model ?? request.previous?.model;
+  function makeCall(request: ModelRouteRequest, selected: ModelRef, selectedThinking: string,
+    recommendation: Recommendation | undefined, policy: PolicyDecision | undefined,
+    probeEstimate: ReturnType<typeof compareCalls>, latencyEstimate: ReturnType<LatencyHistory["estimate"]>,
+    pinnedEstimateUsd: number | null) {
+    const previous = request.failed ?? request.previous;
+    const previousThinking = previous?.thinkingLevel ?? null;
+    const switchPlanned = previous ? !sameModel(previous.model, selected) : false;
+    const thinkingChangePlanned = Boolean(!switchPlanned && previousThinking && previousThinking !== selectedThinking);
     return {
       requestId: randomUUID(),
       taskId,
       reason: request.reason,
       selected,
-      previous: previous ? modelRef(previous) : null,
-      switchPlanned: previous ? !sameModel(previous, selected) : false,
+      previous: previous ? modelRef(previous.model) : null,
+      previousThinkingLevel: previousThinking,
+      plannedThinkingLevel: selectedThinking,
+      switchPlanned,
+      thinkingChangePlanned,
       recommendation,
       policy,
       probeEstimate,
+      estimationBasis: {
+        proposedOutputTokens: probeEstimate.proposed?.outputTokenBasis ?? null,
+        stayOutputTokens: probeEstimate.stay?.outputTokenBasis ?? null,
+        budgetAdmission: "conservative_cold_upper_bound",
+        cacheAssumption: probeEstimate.proposed?.cacheAssumption ?? null,
+      },
       latencyEstimate,
       pinnedEstimateUsd,
       ...(benchmark ? { benchmarkMode: runMode } : {}),
@@ -223,11 +248,14 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     taskId = randomUUID();
     scope = new ScopeTracker(prefixes, optIn ? ["README.md"] : null);
     taskCalls = [];
+    taskDelegations = [];
     taskStatus = "settled";
     taskTouched = false;
     referenceRequests = 0;
     unverifiedCodingFloorOverride = false;
     frontierEscalated = false;
+    latestRoutedModel = null;
+    activeDelegations = 0;
     const owner = taskId;
     let journal: ReturnType<typeof createLedgerJournal> | undefined;
     budget = new TaskBudget(ledgerDirectory ? (checkpoint) => {
@@ -236,7 +264,225 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     } : undefined);
     newTask = false;
   }
-  if (coding) installCodingTools(pi, getCodingTask);
+  async function runSubtaskDelegation(input: {
+    spec: SubtaskSpec;
+    delegationReason: "operator_requested" | "autonomous_tool";
+    parentTaskId: string;
+    parentBudget: TaskBudget;
+    parentModel: PolicyModel | null;
+    ctx: Pick<ExtensionToolContext, "modelRegistry" | "signal">;
+    signal?: AbortSignal;
+  }) {
+    const { spec, delegationReason, parentTaskId, parentBudget, parentModel, ctx } = input;
+    const subtaskId = randomUUID();
+    const base = {
+      type: "subtask", parentTaskId, subtaskId, delegationReason,
+      ...(benchmark ? { benchmarkMode: runMode } : {}),
+    };
+    const isAutonomous = delegationReason === "autonomous_tool";
+    const freshSkeleton = {
+      parentMessagesCopied: 0, userMessages: 1, snapshots: spec.files.length,
+      tools: [], maxOutputTokens: spec.maxOutputTokens, timeoutMs: spec.timeoutMs,
+    };
+    if (isAutonomous && benchmark && benchmarkPin) {
+      write({ ...base, fresh: freshSkeleton, status: "benchmark_pinned_disabled" });
+      return {
+        status: "benchmark_pinned_disabled", text: null as string | null,
+        errorCategory: "policy_rejected" as const,
+        message: "Autonomous delegation is disabled when the benchmark model is pinned.",
+      };
+    }
+    if (routingOff || (isAutonomous && (!codingTask || activeDelegations > 0))) {
+      const status = activeDelegations > 0 ? "recursive_delegation_blocked" : "delegation_unavailable";
+      write({ ...base, fresh: freshSkeleton, status });
+      return {
+        status, text: null as string | null, errorCategory: "policy_rejected" as const,
+        message: activeDelegations > 0 ? "Recursive delegation is disabled." : "Delegation is unavailable right now.",
+      };
+    }
+    let trustedPaths: readonly string[] | null = null;
+    if (coding && codingTask) {
+      for (const entry of spec.files) {
+        if (!codingTask.permitted(entry.path, "read")) {
+          scope.observeVerified(null);
+          write({ ...base, fresh: freshSkeleton, status: "path_denied" });
+          return {
+            status: "path_denied", text: null as string | null, errorCategory: "policy_rejected" as const,
+            message: "Coding task file access denied for delegated snapshot path.",
+          };
+        }
+      }
+      if (spec.files.length) scope.observeVerified(spec.files.map((entry) => entry.path));
+      if (scope.snapshot().classification === "ordinary") {
+        trustedPaths = spec.files.length
+          ? spec.files.map((entry) => entry.path)
+          : codingTask.verifiedOrdinaryPaths(prefixes);
+      }
+    } else if (referenceDelegate && trustedReadme) {
+      trustedPaths = ["README.md"];
+    }
+    const candidates = (configState.config?.models ?? []).flatMap((entry) => {
+      const physical = ctx.modelRegistry.find(entry.provider, entry.id);
+      if (!physical || physical.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(physical)) return [];
+      if (coding) {
+        if (hostedCoding) {
+          if (!hostedCodingModels.some((allowed) => sameModel(allowed, physical)
+            && physical.api === allowed.api && physical.baseUrl === allowed.baseUrl)) return [];
+        } else if (physical.api !== localCodingApi) {
+          return [];
+        }
+      }
+      return [{ physical, thinkingLevels: getSupportedThinkingLevels(physical),
+        rates: rates.get(`${physical.provider}/${physical.id}`) }];
+    });
+    const settings = optIn || coding ? pi.getSettings() : undefined;
+    const referenceMode = (referenceDelegate && trustedReadme) || hostedCoding;
+    const delegateEnforce = coding ? {
+      journalEnabled: Boolean(ledgerDirectory && tracePath),
+      boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
+        && settings.retry.provider?.maxRetries === 0,
+      referenceCoding: hostedCoding,
+      codingTask: true,
+    } : referenceDelegate && trustedReadme ? {
+      journalEnabled: Boolean(ledgerDirectory && tracePath),
+      boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
+        && settings.retry.provider?.maxRetries === 0,
+      referenceProbe: true,
+    } : undefined;
+    const delegateCeiling = referenceMode ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
+    const budgetBefore = parentBudget.snapshot(delegateCeiling, Boolean(referenceMode));
+    const plan = planSubtask(spec, {
+      engine, configState, candidates, scope: scope.snapshot(), budget: budgetBefore,
+      latency: (model, thinking) => estimateLatency({ model, thinking }),
+      enforce: delegateEnforce,
+      trustedPaths,
+    });
+    const latencyLimit = configState.config?.latencyTargetMs;
+    const executionSpec = { ...spec, timeoutMs: Math.min(spec.timeoutMs, Math.floor(latencyLimit ?? spec.timeoutMs)) };
+    const fresh = { parentMessagesCopied: 0, userMessages: plan.context.messages.length,
+      snapshots: spec.files.length, tools: [], maxOutputTokens: spec.maxOutputTokens, timeoutMs: executionSpec.timeoutMs };
+    const trace = { ...base, fresh, policy: plan.policy, selected: plan.policy.approved };
+    const approved = plan.policy.approved;
+    const candidate = approved && candidates.find(({ physical }) =>
+      physical.provider === approved.model.provider && physical.id === approved.model.id);
+    const bound = candidate && plan.policy.evidence.preDispatch.find(({ model }) =>
+      model === `${candidate.physical.provider}/${candidate.physical.id}`)?.assessment?.economics.proposed?.modeledColdCostUsd;
+    if (!plan.policy.dispatchReady || !approved || !candidate || !candidate.rates || delegateCeiling === null
+      || latencyLimit == null || executionSpec.timeoutMs < 1 || bound === undefined) {
+      write({ ...trace, status: "dispatch_blocked", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
+      return {
+        status: "dispatch_blocked", text: null as string | null, errorCategory: "policy_rejected" as const,
+        message: "Subtask evaluated. Child dispatch is disabled or policy prerequisites are missing.",
+      };
+    }
+    const comparison = isAutonomous ? compareDelegationEconomics({
+      spec: executionSpec, policy: plan.policy, parentModel,
+      parentRates: parentModel ? rates.get(`${parentModel.provider}/${parentModel.id}`) : undefined,
+    }) : null;
+    if (comparison && !comparison.economical) {
+      write({ ...trace, comparison, status: "delegation_uneconomical", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
+      return {
+        status: "delegation_uneconomical", text: null as string | null, errorCategory: "policy_rejected" as const,
+        comparison,
+        message: `Delegation skipped (${comparison.reason}). Perform this step directly.`,
+      };
+    }
+    if (codingTask) codingTask.checkTime();
+    activeDelegations++;
+    try {
+      const outcome = await runBoundedChild({
+        spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
+        ceilingUsd: delegateCeiling, upperBoundUsd: bound, signal: input.signal ?? ctx.signal, reference: Boolean(referenceMode),
+        stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
+      });
+      if (isAutonomous && (outcome.reservedUsd > 0 || outcome.reconciliation)) {
+        taskDelegations.push({
+          subtaskId, model: `${approved.model.provider}/${approved.model.id}`,
+          thinkingLevel: approved.thinkingLevel, status: outcome.status,
+          costUsd: outcome.reconciliation?.costUsd ?? null,
+          directParentEstimatedUsd: comparison?.directParentEstimatedUsd ?? null,
+          netSavingsUsd: comparison?.netSavingsUsd ?? null,
+        });
+      }
+      write({ ...trace, ...(comparison ? { comparison } : {}), ...outcome });
+      return {
+        ...outcome, subtaskId, selectedModel: `${approved.model.provider}/${approved.model.id}`,
+        thinkingLevel: approved.thinkingLevel, comparison,
+        errorCategory: outcome.status === "timeout" || outcome.status === "budget_blocked"
+          ? "runtime_limit" as const : "execution_failed" as const,
+        message: outcome.text ?? `Subtask ended with status ${outcome.status}.`,
+      };
+    } finally {
+      activeDelegations--;
+    }
+  }
+  if (coding) {
+    installCodingTools(pi, getCodingTask);
+    pi.registerTool({
+      name: "task_delegate",
+      label: "Delegate bounded subtask",
+      description: "Delegate a routine bounded subtask (summarization, docs, or info extraction) to a fresh context without tools when economically justified.",
+      parameters: Type.Object({
+        reason: Type.String(),
+        instructions: Type.String(),
+        context: Type.String(),
+        files: Type.Array(Type.Object({ path: Type.String(), content: Type.String() }), { maxItems: 8 }),
+        maxOutputTokens: Type.Integer({ minimum: 1, maximum: 1024 }),
+        timeoutMs: Type.Integer({ minimum: 1, maximum: 120000 }),
+      }),
+      executionMode: "sequential",
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        const spec = parseSubtask(params);
+        if (!spec) {
+          return {
+            content: [{ type: "text" as const, text: "Invalid subtask specification." }],
+            details: { outcome: { category: "validation_error", tool: "task_delegate", executed: false } },
+            isError: true,
+          };
+        }
+        try {
+          const task = getCodingTask();
+          const result = await runSubtaskDelegation({
+            spec, delegationReason: "autonomous_tool", parentTaskId: taskId,
+            parentBudget: budget, parentModel: latestRoutedModel, ctx, signal,
+          });
+          if (result.status === "completed" && result.text) {
+            return {
+              content: [{ type: "text" as const, text: result.text }],
+              details: {
+                outcome: { category: "passed", tool: "task_delegate", executed: true, workspaceRevision: task.currentWorkspaceRevision() },
+                subtaskId: result.subtaskId,
+                model: result.selectedModel,
+                thinkingLevel: result.thinkingLevel,
+                comparison: result.comparison ?? null,
+                costUsd: result.reconciliation?.costUsd ?? null,
+              },
+            };
+          }
+          return {
+            content: [{ type: "text" as const, text: result.message }],
+            details: {
+              outcome: {
+                category: result.errorCategory, tool: "task_delegate",
+                executed: result.errorCategory === "execution_failed",
+              },
+              ...(result.comparison ? { comparison: result.comparison } : {}),
+            },
+            isError: true,
+          };
+        } catch (error) {
+          if (error instanceof CodingToolError) {
+            return {
+              content: [{ type: "text" as const, text: error.message }],
+              details: { outcome: error.outcome },
+              isError: true,
+            };
+          }
+          throw error;
+        }
+      },
+    });
+  }
   pi.on("session_start", (_event, ctx) => {
     finishInternal(null, true);
     resetTask();
@@ -398,7 +644,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     if (matched && hasUsage) {
       const cost = message.usage.cost;
       taskCalls.push({ model: target.model, pinnedEstimateUsd: call.pinnedEstimateUsd,
-        reportedUsd: cost?.totalFromProvider === true && Number.isFinite(cost.total) && cost.total >= 0 ? cost.total : null });
+        reportedUsd: cost?.totalFromProvider === true && Number.isFinite(cost.total) && cost.total >= 0 ? cost.total : null,
+        outputTokenBasis: estimate?.outputTokenBasis ?? null });
     }
     if (!matched || message.stopReason === "error" || message.stopReason === "aborted") taskStatus = message.stopReason === "aborted" ? "aborted" : "error";
     const projectedInputTokens = prefix.reduce((sum, part) => sum + part.tokens, 0);
@@ -408,6 +655,10 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       dispatched,
       matched,
       switched: matched ? call.switchPlanned : null,
+      thinkingChanged: matched
+        ? Boolean(!call.switchPlanned && call.previousThinkingLevel && message.thinkingLevel
+          && call.previousThinkingLevel !== message.thinkingLevel)
+        : null,
       effectiveThinkingLevel: matched ? message.thinkingLevel ?? null : null,
       providerThinkingLevel: matched ? message.providerThinkingLevel ?? null : null,
       stopReason: message.stopReason,
@@ -466,7 +717,24 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       cacheHitRate: totalInput ? snapshot.tokens.cacheRead / totalInput : null, actualBillingUsd,
       pinnedA: { model: baseline ? `${baseline.provider}/${baseline.id}` : null, basis: "cold_reference_estimate_on_observed_turns",
         estimateUsd: taskCalls.length && taskCalls.every((call) => call.pinnedEstimateUsd !== null)
-          ? taskCalls.reduce((sum, call) => sum + call.pinnedEstimateUsd!, 0) : null } });
+          ? taskCalls.reduce((sum, call) => sum + call.pinnedEstimateUsd!, 0) : null },
+      ...(taskDelegations.length ? {
+        delegations: {
+          count: taskDelegations.length,
+          completed: taskDelegations.filter((item) => item.status === "completed").length,
+          totalCostUsd: taskDelegations.reduce((sum, item) => sum + (item.costUsd ?? 0), 0),
+          estimatedDirectUsd: taskDelegations.reduce((sum, item) => sum + (item.directParentEstimatedUsd ?? 0), 0),
+          estimatedNetSavingsUsd: taskDelegations.reduce((sum, item) => sum + (item.netSavingsUsd ?? 0), 0),
+          models: [...new Set(taskDelegations.map((item) => item.model))],
+        },
+      } : {}),
+      estimationBasis: {
+        expectedOutputTokens: [...new Set(taskCalls.map((call) => call.outputTokenBasis)
+          .filter((basis): basis is OutputTokenBasis => basis !== null))],
+        budgetAdmission: "conservative_cold_upper_bound",
+        billing: referenceProbe || hostedCoding ? "published_reference_usd"
+          : actualBillingUsd !== null ? "provider_reported_all_calls" : "operator_rate_card_or_provider_reported",
+      } });
     taskTouched = false;
   });
 
@@ -503,8 +771,6 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     async handler(args, ctx) {
       const parentTaskId = taskId;
       const parentBudget = budget;
-      const subtaskId = randomUUID();
-      const base = { type: "subtask", parentTaskId, subtaskId, delegationReason: "operator_requested" };
       let spec;
       try {
         spec = parseSubtask(JSON.parse(args));
@@ -512,54 +778,15 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         spec = null;
       }
       if (!spec || !ctx.isIdle()) {
-        write({ ...base, status: spec ? "parent_busy" : "invalid_spec" });
+        write({ type: "subtask", parentTaskId, subtaskId: randomUUID(), delegationReason: "operator_requested",
+          status: spec ? "parent_busy" : "invalid_spec" });
         if (ctx.hasUI) ctx.ui.notify("Delegation requires an idle parent and a valid JSON specification.", "warning");
         return;
       }
-      const candidates = (configState.config?.models ?? []).flatMap((entry) => {
-        const physical = ctx.modelRegistry.find(entry.provider, entry.id);
-        if (!physical || physical.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(physical)) return [];
-        return [{ physical, thinkingLevels: getSupportedThinkingLevels(physical),
-          rates: rates.get(`${physical.provider}/${physical.id}`) }];
+      const outcome = await runSubtaskDelegation({
+        spec, delegationReason: "operator_requested", parentTaskId, parentBudget, parentModel: latestRoutedModel, ctx,
       });
-      const settings = optIn ? pi.getSettings() : undefined;
-      const delegateEnforce = referenceDelegate && trustedReadme ? {
-        journalEnabled: Boolean(ledgerDirectory && tracePath),
-        boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
-          && settings.retry.provider?.maxRetries === 0,
-        referenceProbe: true,
-      } : undefined;
-      const delegateCeiling = delegateEnforce ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
-      const budgetBefore = parentBudget.snapshot(delegateCeiling, Boolean(delegateEnforce));
-      const plan = planSubtask(spec, {
-        engine, configState, candidates, scope: scope.snapshot(), budget: budgetBefore,
-        latency: (model, thinking) => estimateLatency({ model, thinking }),
-        enforce: delegateEnforce,
-        trustedPaths: delegateEnforce ? ["README.md"] : null,
-      });
-      const latencyLimit = configState.config?.latencyTargetMs;
-      const executionSpec = { ...spec, timeoutMs: Math.min(spec.timeoutMs, Math.floor(latencyLimit ?? spec.timeoutMs)) };
-      const fresh = { parentMessagesCopied: 0, userMessages: plan.context.messages.length,
-        snapshots: spec.files.length, tools: [], maxOutputTokens: spec.maxOutputTokens, timeoutMs: executionSpec.timeoutMs };
-      const trace = { ...base, fresh, policy: plan.policy, selected: plan.policy.approved };
-      const approved = plan.policy.approved;
-      const candidate = approved && candidates.find(({ physical }) =>
-        physical.provider === approved.model.provider && physical.id === approved.model.id);
-      const bound = candidate && plan.policy.evidence.preDispatch.find(({ model }) =>
-        model === `${candidate.physical.provider}/${candidate.physical.id}`)?.assessment?.economics.proposed?.modeledColdCostUsd;
-      if (!plan.policy.dispatchReady || !approved || !candidate || !candidate.rates || delegateCeiling === null
-        || latencyLimit == null || executionSpec.timeoutMs < 1 || bound === undefined) {
-        write({ ...trace, status: "dispatch_blocked", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
-        if (ctx.hasUI) ctx.ui.notify("Subtask evaluated. Child dispatch is disabled or policy prerequisites are missing.", "warning");
-        return;
-      }
-      const { text, ...outcome } = await runBoundedChild({
-        spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
-        ceilingUsd: delegateCeiling, upperBoundUsd: bound, signal: ctx.signal, reference: Boolean(delegateEnforce),
-        stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
-      });
-      write({ ...trace, ...outcome });
-      if (ctx.hasUI) ctx.ui.notify(text ?? `Subtask ended with status ${outcome.status}.`, text ? "info" : "warning");
+      if (ctx.hasUI) ctx.ui.notify(outcome.message, outcome.text ? "info" : "warning");
     },
   });
 
@@ -633,8 +860,17 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           }),
         };
       }
+      const observedSnapshot = scope.snapshot();
+      const trustedScope = codingRoute
+        ? observedSnapshot.classification
+        : observedSnapshot.classification === "sensitive"
+          ? "sensitive" as const
+          : active && trustedReadme && isPublicReadmeTask(request)
+            ? observedSnapshot.classification
+            : "unknown" as const;
       const previousFromUnknownScopeFloor = codingRoute && unverifiedCodingFloorOverride && !frontierEscalated;
-      const context = engine && buildRoutingContext(request, modelB, modelA, previousFromUnknownScopeFloor);
+      const context = engine && buildRoutingContext(request, modelB, modelA, previousFromUnknownScopeFloor,
+        codingRoute ? codingTask?.currentWorkspaceRevision() : undefined, trustedScope);
       const recommendation = context && engine?.recommend(structuredClone(context));
       const settings = active ? pi.getSettings() : undefined;
       const policy = (context || active) ? evaluatePolicy({
@@ -642,6 +878,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         recommendation: recommendation ?? null,
         reason: request.reason,
         previousModel: previous ? modelRef(previous.model) : null,
+        previousThinkingLevel: previous?.thinkingLevel ?? null,
         trustedPaths: active && !codingRoute && trustedReadme && isPublicReadmeTask(request) ? ["README.md"] : null,
         observedScope: scope.snapshot(),
         resolvedCodingScope: previousFromUnknownScopeFloor,
@@ -672,7 +909,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       const assessment = assess(selected, thinking);
       const pinnedKey = baseline ? `${baseline.provider}/${baseline.id}` : null;
       const pinnedEstimate = pinnedKey ? estimateCall({ model: pinnedKey, thinking: "default" }, prefix, null, rates.get(pinnedKey), now) : null;
-      const call = makeCall(request, selected, recommendation, policy, assessment.economics, assessment.latency, pinnedEstimate?.cost.totalUsd ?? null);
+      const call = makeCall(request, selected, thinking, recommendation, policy, assessment.economics, assessment.latency, pinnedEstimate?.cost.totalUsd ?? null);
       const switchExplanation = call.switchReason === "switch_expected_savings" ? " The switch is estimated to save money."
         : call.switchReason === "switch_required_by_constraints" ? " Staying failed the policy constraints." : "";
       const decisionSummary = active ? policy!.explanation : "The fixed integration rule selected this model.";
@@ -708,6 +945,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           || policy.evidence.tools.failedTestCommands > 0
           || policy.evidence.tools.repeatedFailures > 0
           || policy.evidence.tools.openFailures > 0
+          || (policy.evidence.tools.postEditRepairFailures ?? 0) > 0
+          || (policy.evidence.tools.repeatedFailuresWithoutProgress ?? 0) > 0
+          || (policy.evidence.tools.regressionFailures ?? 0) > 0
           || (recommendation?.tier === "frontier" && !previousFromUnknownScopeFloor);
         if (genuineSignal) {
           frontierEscalated = true;
@@ -721,6 +961,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           unverifiedCodingFloorOverride = true;
         }
       }
+      latestRoutedModel = policy?.approved?.model
+        ?? configState.config?.models.find((entry) => sameModel(entry, model))
+        ?? null;
       return { model, thinkingLevel: thinking };
     };
   }

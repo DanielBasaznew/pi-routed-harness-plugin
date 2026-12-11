@@ -26,14 +26,15 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
     ROUTED_HARNESS_MODE: mode, ROUTED_HARNESS_ENGINE: engine, ROUTED_HARNESS_SCOPE: "public-readme",
     ROUTED_HARNESS_TRACE: trace, ROUTED_HARNESS_POLICY: configPath, ROUTED_HARNESS_LEDGER_DIR: dir,
     ROUTED_HARNESS_REFERENCE_PROBE: reference ? "1" : "0",
-    ...(benchmarkMode ? { ROUTED_HARNESS_BENCHMARK_MODE: benchmarkMode } : {}),
-    ...(repository ? { ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json") } : {}),
-    ...(hosted ? { ROUTED_HARNESS_HARBOR: "1", ROUTED_HARNESS_HOSTED_CODING: "1",
-      ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json") } : {}),
+    ROUTED_HARNESS_BENCHMARK_MODE: benchmarkMode,
+    ROUTED_HARNESS_HARBOR: hosted ? "1" : undefined,
+    ROUTED_HARNESS_HOSTED_CODING: hosted ? "1" : undefined,
+    ROUTED_HARNESS_TASK_MANIFEST: repository || hosted ? join(dir, "manifest.json") : undefined,
   };
   for (const [key, value] of Object.entries(env)) {
     const before = process.env[key];
-    process.env[key] = value;
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
     t.after(() => before === undefined ? delete process.env[key] : (process.env[key] = before));
   }
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -281,6 +282,11 @@ for (const engine of ["rules", "weighted"]) {
     const ordinary = next(first);
     if (engine === "weighted") assert.equal(ordinary.model.provider, "google");
     h.complete(ordinary);
+    const addEdit = () => messages.push(
+      { role: "assistant", content: [{ type: "toolCall", id: "edit1", name: "task_patch", arguments: { changes: [{ path: "answer.cjs", oldText: "a", newText: "b" }] } }] },
+      { role: "toolResult", toolName: "task_patch", toolCallId: "edit1", isError: false,
+        details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: 1 } } });
+    addEdit();
     addTest("failed", "check", true);
     const escalated = next(ordinary);
     assert.equal(escalated.model.provider, "openai-codex");
@@ -451,13 +457,16 @@ test("unknown-complexity coding prompt can downgrade after ordinary scope withou
   assert.ok(calls[1].policy.rules.includes("coding_scope_verified"));
   assert.ok(!calls[1].policy.rules.includes("hold_frontier_until_recovery"));
 
-  // Genuine execution_failed test still escalates and holds frontier until recovery.
+  // Genuine post-edit execution_failed test escalates and holds frontier until recovery.
   const messages = [
     ...bugPrompt.messages,
+    { role: "assistant", content: [{ type: "toolCall", id: "p1", name: "task_patch", arguments: { changes: [{ path: "answer.cjs", oldText: "a", newText: "b" }] } }] },
+    { role: "toolResult", toolName: "task_patch", toolCallId: "p1", isError: false,
+      details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: 1 } } },
     { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "task_test", arguments: { name: "check" } }] },
     { role: "toolResult", toolName: "task_test", toolCallId: "t1", isError: true,
       content: [{ type: "text", text: "Test failed (exit 1)." }],
-      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "check", exitCode: 1 } } },
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "check", exitCode: 1, workspaceRevision: 1, phase: "post_edit_repair_failure" } } },
   ];
   const escalated = h.route({ ...bugPrompt, reason: "continuation", previous: second, messages });
   assert.equal(escalated.model.provider, "openai-codex");
@@ -499,7 +508,7 @@ test("rejected task_test and validation errors do not trigger failedTestCommands
   ];
   const next = h.route({ ...work, reason: "continuation", previous: first, messages: msgs });
   assert.equal(next.model.provider, "google");
-  assert.equal(next.thinkingLevel, "medium");
+  assert.equal(next.thinkingLevel, "low");
   h.complete(next);
   const lastCall = h.readTrace().filter((entry) => entry.type === "call").at(-1);
   assert.equal(lastCall.recommendation.evidence.tools.openFailures, 0);
@@ -730,6 +739,21 @@ test("post-recovery routing selects compatible calibrated gpt-6.2-sol low fallba
       model: "gpt-6.2-sol",
       api: "openai-codex-responses",
       stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "p1", name: "task_patch", arguments: { changes: [{ path: "answer.cjs", oldText: "a", newText: "b" }] } }],
+    },
+    {
+      role: "toolResult",
+      toolName: "task_patch",
+      toolCallId: "p1",
+      isError: false,
+      details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: 1 } },
+    },
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "toolUse",
       content: [{ type: "toolCall", id: "t1", name: "task_test", arguments: { name: "suite" } }],
     },
     {
@@ -738,7 +762,7 @@ test("post-recovery routing selects compatible calibrated gpt-6.2-sol low fallba
       toolCallId: "t1",
       isError: true,
       content: [{ type: "text", text: "Test failed (exit 1)." }],
-      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "suite", exitCode: 1 } },
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "suite", exitCode: 1, workspaceRevision: 1, phase: "post_edit_repair_failure" } },
     },
     ...(passed ? [
       {
@@ -871,8 +895,8 @@ test("verified ordinary coding manifest starts on Gemini, escalates to GPT on fa
     },
   });
 
-  // Turn 3: genuine failed test triggers failure_escalation and switches Gemini -> GPT with measured cache loss.
-  const failedTestMsgs = [
+  // Turn 3: Initial pre-edit baseline test failure (reproduction) keeps economy Gemini eligible to repair.
+  const preEditReproMsgs = [
     ...signedReadMsgs,
     {
       role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
@@ -882,26 +906,63 @@ test("verified ordinary coding manifest starts on Gemini, escalates to GPT on fa
     {
       role: "toolResult", toolName: "task_test", toolCallId: "g2", isError: true,
       content: [{ type: "text", text: "Test failed (exit 1)." }],
-      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1 } },
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 0, failureFingerprint: "repro-fp1", phase: "pre_edit_reproduction" } },
     },
   ];
-  const third = h.route({ ...prompt, reason: "continuation", previous: second, messages: failedTestMsgs });
-  assert.equal(third.model.provider, "openai-codex");
-  assert.equal(third.model.id, "gpt-6.2-sol");
-  h.complete(third, "stop", 200, undefined, 50);
+  const thirdRepro = h.route({ ...prompt, reason: "continuation", previous: second, messages: preEditReproMsgs });
+  assert.equal(thirdRepro.model.provider, "google");
+  assert.equal(thirdRepro.model.id, "gemini-3.5-flash-lite");
+  h.handlers.get("provider_stream_event")({ provider: "google", model: thirdRepro.model.id, data: { responseId: "gem-3" } });
+  h.handlers.get("message_end")({
+    message: {
+      ...thirdRepro.model, role: "assistant", model: thirdRepro.model.id, thinkingLevel: thirdRepro.thinkingLevel,
+      stopReason: "toolUse", durationMs: 30, responseId: "gem-3",
+      usage: { input: 220, output: 30, cacheRead: 950, cacheWrite: 0, totalTokens: 1200 },
+    },
+  });
+
+  // Turn 4: Gemini edits workspace (revision 1), re-runs task_test which fails -> post_edit_repair_failure escalates to GPT with measured cache loss.
+  const postEditFailMsgs = [
+    ...preEditReproMsgs,
+    {
+      role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g3", name: "task_patch", arguments: { changes: [{ path: "app/fix.js", create: "1" }] }, thoughtSignature: "CCCC" }],
+    },
+    {
+      role: "toolResult", toolName: "task_patch", toolCallId: "g3", isError: false,
+      details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: 1 } },
+    },
+    {
+      role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g4", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "DDDD" }],
+    },
+    {
+      role: "toolResult", toolName: "task_test", toolCallId: "g4", isError: true,
+      content: [{ type: "text", text: "Test failed (exit 1)." }],
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 1, failureFingerprint: "post-fp2", phase: "post_edit_repair_failure" } },
+    },
+  ];
+  const fourth = h.route({ ...prompt, reason: "continuation", previous: thirdRepro, messages: postEditFailMsgs });
+  assert.equal(fourth.model.provider, "openai-codex");
+  assert.equal(fourth.model.id, "gpt-6.2-sol");
+  h.complete(fourth, "stop", 200, undefined, 50);
   h.handlers.get("agent_settled")({ aborted: false });
 
   const calls = h.readTrace().filter((entry) => entry.type === "call");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0].policy.evidence.scope, "ordinary");
   assert.ok(!calls[0].policy.rules.includes("unknown_scope_sensitive_floor"));
   assert.equal(calls[1].switched, false);
-  assert.equal(calls[2].switched, true);
-  assert.equal(calls[2].switchReason, "switch_required_by_constraints");
-  assert.ok(calls[2].policy.rules.includes("failure_escalation"));
-  assert.ok(calls[2].probeEstimate.lostReadTokens > 0);
-  assert.equal(calls[2].probeEstimate.lostReadTokens, calls[2].probeEstimate.stay.tokens.cacheRead);
-  assert.ok(calls[2].probeEstimate.cacheLossUsd > 0);
+  assert.equal(calls[2].switched, false);
+  assert.ok(calls[2].policy.rules.includes("pre_edit_reproduction_deferred"));
+  assert.equal(calls[3].switched, true);
+  assert.equal(calls[3].switchReason, "switch_required_by_constraints");
+  assert.ok(calls[3].policy.rules.includes("failure_escalation"));
+  assert.ok(calls[3].probeEstimate.lostReadTokens > 0);
+  assert.equal(calls[3].probeEstimate.lostReadTokens, calls[3].probeEstimate.stay.tokens.cacheRead);
+  assert.ok(calls[3].probeEstimate.cacheLossUsd > 0);
   const receipt = h.readTrace().find((entry) => entry.type === "task_receipt");
   assert.equal(receipt.accountingComplete, true);
   assert.equal(receipt.benchmarkMode, "Best");
@@ -927,4 +988,360 @@ test("verified ordinary coding manifest starts on Gemini, escalates to GPT on fa
   assert.equal(sensitiveFirst.model.provider, "openai-codex");
   sensitive.complete(sensitiveFirst);
   sensitive.handlers.get("agent_settled")({ aborted: false });
+});
+
+test("Stage 3A runtime: retains warm Gemini medium after post-edit recovery while allowing cold reduction and keeping thoughtSignatures intact", async (t) => {
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const prompt = request("Inspect app/ and fix failing unit test.");
+
+  async function runPostRecoveryScenario(warmCacheTokens) {
+    const h = harness(t, "weighted", {
+      hosted: true,
+      repository: true,
+      mode: "coding",
+      benchmarkMode: "Best",
+      overrides: {
+        ...tunedPolicy,
+        sensitive: { ...tunedPolicy.sensitive, minimumTier: "economy", minimumThinking: "medium" },
+      },
+      manifest: {
+        repository: { readRoots: ["answer.cjs", "app", "tests"], editRoots: ["app"] },
+        read: ["answer.cjs"],
+        edit: [],
+        tests: { unit: { runner: "node", path: "tests/unit.mjs" } },
+        deadlineMs: 10000,
+        maxTurns: 8,
+      },
+    });
+    const first = h.route(prompt);
+    assert.equal(first.model.provider, "google");
+    assert.equal(first.thinkingLevel, "medium");
+    h.handlers.get("provider_stream_event")({ provider: "google", model: first.model.id, data: { responseId: "g-1" } });
+    h.handlers.get("message_end")({
+      message: {
+        ...first.model, role: "assistant", model: first.model.id, thinkingLevel: first.thinkingLevel,
+        stopReason: "toolUse", durationMs: 40, responseId: "g-1",
+        usage: { input: 3000, output: 120, cacheRead: 0, cacheWrite: 0, totalTokens: 3120 },
+      },
+    });
+
+    const editSig = "QUFBQUFBQUFBQUFB";
+    const msgsAfterPatchAndPass = [
+      ...prompt.messages,
+      {
+        role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "repro1", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "AAAA" }],
+      },
+      {
+        role: "toolResult", toolName: "task_test", toolCallId: "repro1", isError: true,
+        content: [{ type: "text", text: "Test failed." }],
+        details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 0, failureFingerprint: "fp1", phase: "pre_edit_reproduction" } },
+      },
+      {
+        role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "edit1", name: "task_edit", arguments: { path: "app/fix.js", text: "ok" }, thoughtSignature: editSig }],
+      },
+      {
+        role: "toolResult", toolName: "task_edit", toolCallId: "edit1", isError: false,
+        details: { outcome: { category: "passed", tool: "task_edit", executed: true, workspaceRevision: 1 } },
+      },
+      {
+        role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "pass1", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "BBBB" }],
+      },
+      {
+        role: "toolResult", toolName: "task_test", toolCallId: "pass1", isError: false,
+        content: [{ type: "text", text: "10 passed" }],
+        details: { outcome: { category: "passed", tool: "task_test", executed: true, testName: "unit", exitCode: 0, workspaceRevision: 1, phase: "genuine_recovery" } },
+      },
+    ];
+    // Turn 2 runs while scope is still unverified ("unknown"), keeping gemini@medium and recording warmCacheTokens.
+    const preRecovery = h.route({ ...prompt, reason: "continuation", previous: first, messages: msgsAfterPatchAndPass.slice(0, 3) });
+    assert.equal(preRecovery.thinkingLevel, "medium");
+    h.handlers.get("provider_stream_event")({ provider: "google", model: preRecovery.model.id, data: { responseId: "g-2" } });
+    h.handlers.get("message_end")({
+      message: {
+        ...preRecovery.model, role: "assistant", model: preRecovery.model.id, thinkingLevel: preRecovery.thinkingLevel,
+        stopReason: "toolUse", durationMs: 35, responseId: "g-2",
+        usage: { input: 2000, output: 50, cacheRead: warmCacheTokens, cacheWrite: 0, totalTokens: 2050 + warmCacheTokens },
+      },
+    });
+
+    // Verify ordinary scope via task_read before Turn 3 so Stage 3B drops the unknown floor and allows low on recovery.
+    await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+    const postRecovery = h.route({ ...prompt, reason: "continuation", previous: preRecovery, messages: msgsAfterPatchAndPass });
+    h.handlers.get("provider_stream_event")({ provider: "google", model: postRecovery.model.id, data: { responseId: "g-3" } });
+    h.handlers.get("message_end")({
+      message: {
+        ...postRecovery.model, role: "assistant", model: postRecovery.model.id, thinkingLevel: postRecovery.thinkingLevel,
+        stopReason: "stop", durationMs: 25, responseId: "g-3",
+        usage: { input: 500, output: 40, cacheRead: warmCacheTokens, cacheWrite: 0, totalTokens: 540 + warmCacheTokens },
+      },
+    });
+    h.handlers.get("agent_settled")({ aborted: false });
+    assert.equal(msgsAfterPatchAndPass[3].content[0].thoughtSignature, editSig);
+    return { postRecovery, calls: h.readTrace().filter((entry) => entry.type === "call") };
+  }
+
+  // Warm cache (like v2-Best Call 8): retains gemini@medium instead of dropping to low.
+  const warm = await runPostRecoveryScenario(10648);
+  assert.equal(warm.postRecovery.model.provider, "google");
+  assert.equal(warm.postRecovery.thinkingLevel, "medium");
+  const warmFinal = warm.calls.at(-1);
+  assert.equal(warmFinal.switched, false);
+  assert.equal(warmFinal.thinkingChanged, false);
+  assert.equal(warmFinal.previousThinkingLevel, "medium");
+  assert.equal(warmFinal.effectiveThinkingLevel, "medium");
+  assert.ok(warmFinal.policy.rules.includes("stay_cheaper_or_equal"));
+  assert.ok(warmFinal.policy.rules.includes("thinking_override"));
+
+  // Cold cache (cacheRead = 0): allows discretionary reduction from medium -> low and records thinkingChanged = true.
+  const cold = await runPostRecoveryScenario(0);
+  assert.equal(cold.postRecovery.model.provider, "google");
+  assert.equal(cold.postRecovery.thinkingLevel, "low");
+  const coldFinal = cold.calls.at(-1);
+  assert.equal(coldFinal.switched, false);
+  assert.equal(coldFinal.thinkingChanged, true);
+  assert.equal(coldFinal.previousThinkingLevel, "medium");
+  assert.equal(coldFinal.effectiveThinkingLevel, "low");
+  assert.ok(!coldFinal.policy.rules.includes("stay_cheaper_or_equal"));
+});
+
+test("Stage 3B runtime: verified ordinary bugfix starts on Gemini low, keeps floors and escalation, and records estimationBasis", async (t) => {
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const bugPrompt = request("Inspect the files under app/ and tests/scheduler.test.mjs, fix the bugs in app/ so all unit tests pass, and verify your changes with task_test.");
+
+  // 1. Both weighted and rules start verified ordinary non-complex work on Gemini@low (complexity remains "unknown"),
+  //    defer pre_edit_reproduction at low, escalate on post_edit_repair_failure, preserve thoughtSignature, and record basis.
+  const operatorTunedPolicy = {
+    ...tunedPolicy,
+    taskCostCeilingUsd: 8.5,
+    referenceCostCeilingUsd: null,
+    rateCards: tunedPolicy.rateCards.map((card) => ({ ...card, billingBasis: "operator_verified_usd" })),
+  };
+  for (const engineId of ["weighted", "rules"]) {
+    await t.test(`Stage 3B runtime (${engineId})`, async (subtest) => {
+      const h = harness(subtest, engineId, {
+        ...(engineId === "weighted" ? { hosted: true, benchmarkMode: "Best" } : {}),
+        repository: true,
+        mode: "coding",
+        overrides: engineId === "weighted" ? tunedPolicy : operatorTunedPolicy,
+        manifest: {
+          verifiedScope: "ordinary",
+          repository: { readRoots: ["answer.cjs", "app", "tests"], editRoots: ["app"] },
+          read: ["answer.cjs"],
+          edit: [],
+          tests: { unit: { runner: "node", path: "tests/unit.mjs" } },
+          deadlineMs: 10000,
+          maxTurns: 8,
+        },
+      });
+      const first = h.route(bugPrompt);
+      assert.equal(first.model.provider, "google");
+      assert.equal(first.model.id, "gemini-3.5-flash-lite");
+      assert.equal(first.thinkingLevel, "low");
+      if (engineId === "weighted") {
+        h.handlers.get("provider_stream_event")({ provider: "google", model: first.model.id, data: { responseId: "s3b-1" } });
+        h.handlers.get("message_end")({
+          message: {
+            ...first.model, role: "assistant", model: first.model.id, thinkingLevel: first.thinkingLevel,
+            stopReason: "toolUse", durationMs: 30, responseId: "s3b-1",
+            usage: { input: 1000, output: 30, cacheRead: 0, cacheWrite: 0, totalTokens: 1030 },
+          },
+        });
+      } else {
+        h.complete(first, "toolUse");
+      }
+
+      const editSig = "Q0NDQ0NDQ0NDQ0ND";
+      const reproMsgs = [
+        ...bugPrompt.messages,
+        {
+          role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: first.model.api,
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "r1", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "AAAA" }],
+        },
+        {
+          role: "toolResult", toolName: "task_test", toolCallId: "r1", isError: true,
+          content: [{ type: "text", text: "Test failed." }],
+          details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 0, failureFingerprint: "fp1", phase: "pre_edit_reproduction" } },
+        },
+      ];
+      const second = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: reproMsgs });
+      assert.equal(second.model.provider, "google");
+      assert.equal(second.thinkingLevel, "low");
+      if (engineId === "weighted") {
+        h.handlers.get("provider_stream_event")({ provider: "google", model: second.model.id, data: { responseId: "s3b-2" } });
+        h.handlers.get("message_end")({
+          message: {
+            ...second.model, role: "assistant", model: second.model.id, thinkingLevel: second.thinkingLevel,
+            stopReason: "toolUse", durationMs: 30, responseId: "s3b-2",
+            usage: { input: 500, output: 30, cacheRead: 900, cacheWrite: 0, totalTokens: 1430 },
+          },
+        });
+      } else {
+        h.complete(second, "toolUse");
+      }
+
+      const postEditFailMsgs = [
+        ...reproMsgs,
+        {
+          role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: first.model.api,
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "e1", name: "task_patch", arguments: { changes: [] }, thoughtSignature: editSig }],
+        },
+        {
+          role: "toolResult", toolName: "task_patch", toolCallId: "e1", isError: false,
+          details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: 1 } },
+        },
+        {
+          role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: first.model.api,
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "t2", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "BBBB" }],
+        },
+        {
+          role: "toolResult", toolName: "task_test", toolCallId: "t2", isError: true,
+          content: [{ type: "text", text: "Test failed." }],
+          details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 1, failureFingerprint: "fp2", phase: "post_edit_repair_failure" } },
+        },
+      ];
+      const third = h.route({ ...bugPrompt, reason: "continuation", previous: second, messages: postEditFailMsgs });
+      assert.equal(third.model.provider, "openai-codex");
+      assert.equal(third.thinkingLevel, "high");
+      h.complete(third, "stop");
+      h.handlers.get("agent_settled")({ aborted: false });
+      assert.equal(postEditFailMsgs[3].content[0].thoughtSignature, editSig);
+
+      const trace = h.readTrace();
+      const calls = trace.filter((entry) => entry.type === "call");
+      const receipt = trace.find((entry) => entry.type === "task_receipt");
+      assert.equal(calls[0].recommendation.evidence.complexity, "unknown");
+      assert.equal(calls[0].recommendation.evidence.scope, "ordinary");
+      assert.equal(calls[0].estimationBasis.proposedOutputTokens, "rate_card_default_output_tokens");
+      assert.equal(calls[0].estimationBasis.budgetAdmission, "conservative_cold_upper_bound");
+      assert.ok(calls[1].policy.rules.includes("pre_edit_reproduction_deferred"));
+      assert.ok(calls[2].policy.rules.includes("failure_escalation"));
+      assert.deepEqual(receipt.estimationBasis.expectedOutputTokens, ["rate_card_default_output_tokens"]);
+      assert.equal(receipt.estimationBasis.budgetAdmission, "conservative_cold_upper_bound");
+    });
+  }
+
+  // 2. Complex prompt on verified ordinary scope still triggers frontier@medium.
+  const complexH = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: tunedPolicy,
+    manifest: {
+      verifiedScope: "ordinary",
+      repository: { readRoots: ["answer.cjs"], editRoots: [] },
+      read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+    },
+  });
+  const complexRoute = complexH.route(request("Refactor multiple files to eliminate the race condition."));
+  assert.equal(complexRoute.model.provider, "openai-codex");
+  assert.equal(complexRoute.thinkingLevel, "medium");
+  complexH.complete(complexRoute);
+  complexH.handlers.get("agent_settled")({ aborted: false });
+
+  // 3. Unverified manifest without verifiedScope stays unknown_scope_sensitive_floor -> gpt-6.2-sol@medium.
+  const unverifiedH = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: tunedPolicy,
+    manifest: {
+      repository: { readRoots: ["answer.cjs"], editRoots: [] },
+      read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+    },
+  });
+  const unverifiedRoute = unverifiedH.route(bugPrompt);
+  assert.equal(unverifiedRoute.model.provider, "openai-codex");
+  assert.equal(unverifiedRoute.thinkingLevel, "medium");
+  unverifiedH.complete(unverifiedRoute);
+  unverifiedH.handlers.get("agent_settled")({ aborted: false });
+
+  // 4. Pinned modes A and B remain completely unchanged on verified ordinary work.
+  for (const [mode, expectedProvider, expectedThinking] of [["A", "openai-codex", "medium"], ["B", "google", "low"]]) {
+    const pinnedH = harness(t, "weighted", {
+      hosted: true,
+      repository: true,
+      mode: "coding",
+      benchmarkMode: mode,
+      overrides: tunedPolicy,
+      manifest: {
+        verifiedScope: "ordinary",
+        repository: { readRoots: ["answer.cjs"], editRoots: [] },
+        read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+      },
+    });
+    const r = pinnedH.route(bugPrompt);
+    assert.equal(r.model.provider, expectedProvider);
+    assert.equal(r.thinkingLevel, expectedThinking);
+    pinnedH.complete(r);
+    pinnedH.handlers.get("agent_settled")({ aborted: false });
+  }
+
+  // 5. Sensitive root fails closed to sensitive_floor even if verifiedScope: "ordinary" is claimed.
+  const sensitiveH = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: tunedPolicy,
+    manifest: {
+      verifiedScope: "ordinary",
+      repository: { readRoots: ["payments"], editRoots: [] },
+      read: ["payments/code.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+    },
+  });
+  const sensitiveRoute = sensitiveH.route(bugPrompt);
+  assert.equal(sensitiveRoute.model.provider, "openai-codex");
+  assert.equal(sensitiveRoute.thinkingLevel, "medium");
+  sensitiveH.complete(sensitiveRoute);
+  sensitiveH.handlers.get("agent_settled")({ aborted: false });
+
+  // 6. Optional outputTokensByThinking records rate_card_thinking_level_estimate in decision receipts.
+  const customPolicy = {
+    ...tunedPolicy,
+    rateCards: tunedPolicy.rateCards.map((card) =>
+      card.model === "google/gemini-3.5-flash-lite"
+        ? { ...card, outputTokensByThinking: { low: 256, medium: 2048 } }
+        : card),
+  };
+  const customH = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: customPolicy,
+    manifest: {
+      verifiedScope: "ordinary",
+      repository: { readRoots: ["answer.cjs"], editRoots: [] },
+      read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
+    },
+  });
+  const customFirst = customH.route(bugPrompt);
+  assert.equal(customFirst.model.provider, "google");
+  assert.equal(customFirst.thinkingLevel, "low");
+  customH.handlers.get("provider_stream_event")({ provider: "google", model: customFirst.model.id, data: { responseId: "c-1" } });
+  customH.handlers.get("message_end")({
+    message: {
+      ...customFirst.model, role: "assistant", model: customFirst.model.id, thinkingLevel: customFirst.thinkingLevel,
+      stopReason: "stop", durationMs: 25, responseId: "c-1",
+      usage: { input: 1000, output: 30, cacheRead: 0, cacheWrite: 0, totalTokens: 1030 },
+    },
+  });
+  customH.handlers.get("agent_settled")({ aborted: false });
+  const customTrace = customH.readTrace();
+  const customCall = customTrace.find((entry) => entry.type === "call");
+  const customReceipt = customTrace.find((entry) => entry.type === "task_receipt");
+  assert.equal(customCall.probeEstimate.proposed.tokens.output, 256);
+  assert.equal(customCall.estimationBasis.proposedOutputTokens, "rate_card_thinking_level_estimate");
+  assert.deepEqual(customReceipt.estimationBasis.expectedOutputTokens, ["rate_card_thinking_level_estimate"]);
 });
