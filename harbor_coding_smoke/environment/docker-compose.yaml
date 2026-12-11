@@ -1,0 +1,10 @@
+services:
+  main:
+    cap_drop:
+      - ALL
+    cap_add:
+      # Linux requires this to map UID 0 into the child user namespace.
+      - SETFCAP
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:seccomp.json
