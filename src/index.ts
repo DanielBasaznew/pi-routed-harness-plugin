@@ -7,11 +7,12 @@ import { selectEngine, type Recommendation } from "./engines.ts";
 import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision } from "./policy.ts";
 import { buildRoutingContext } from "./routing-context.ts";
 import { compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget, type CacheState, type CallIdentity, type ReportedUsage } from "./cost.ts";
+import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { isProbeRead, ScopeTracker } from "./scope.ts";
 import { parseSubtask, planSubtask, runBoundedChild } from "./subtask.ts";
 import { createLedgerJournal } from "./ledger-journal.ts";
-import { crossProviderTask, readmeTask } from "./probe-task.ts";
-import { CodingTask, codingTools, installCodingTools, localCodingApi } from "./coding-task.ts";
+import { crossProviderTask, delegateParentTask, readmeTask } from "./probe-task.ts";
+import { CodingTask, codingTools, installCodingTools, installTaskTestTool, localCodingApi } from "./coding-task.ts";
 
 export { readmeTask } from "./probe-task.ts";
 
@@ -25,13 +26,17 @@ const hostedCodingModels = [
 const isCoding = (model?: ModelRef) => model?.provider === "routed-harness" && model.id === "coding";
 const isAuto = (model?: ModelRef) => model?.provider === "routed-harness" && (model.id === "auto" || isCoding(model));
 
-function isPublicReadmeTask(request: ModelRouteRequest): boolean {
+function userPromptText(request: ModelRouteRequest): string | null {
   const users = request.messages.filter((message) => message.role === "user");
-  if (users.length !== 1) return false;
+  if (users.length !== 1) return null;
   const [user] = users;
-  if (!user || user.role !== "user") return false;
-  const text = typeof user.content === "string" ? user.content
+  if (!user || user.role !== "user") return null;
+  return typeof user.content === "string" ? user.content
     : user.content.length === 1 && user.content[0]?.type === "text" ? user.content[0].text : null;
+}
+
+function isPublicReadmeTask(request: ModelRouteRequest): boolean {
+  const text = userPromptText(request);
   return text === readmeTask || text === crossProviderTask;
 }
 
@@ -43,13 +48,44 @@ function sameModel(left: ModelRef, right: ModelRef): boolean {
   return left.provider === right.provider && left.id === right.id;
 }
 
-function loadPolicy(): PolicyConfigState {
+function safeErrorReason(error: unknown, fallback: string): string {
+  const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : null;
+  const raw = error instanceof Error ? error.message : fallback;
+  const cleaned = raw.replace(/[\r\n\t]+/g, " ").replace(/(Bearer\s+|sk-|AIza)\S+/gi, "[REDACTED]").trim() || fallback;
+  return (code && !cleaned.startsWith(code) ? `${code}: ${cleaned}` : cleaned).slice(0, 160);
+}
+
+type PolicyInitDiagnostic = { error: "policy_missing" | "policy_invalid"; phase: "policy_read" | "policy_json" | "policy_schema"; reason: string };
+
+function loadPolicy(): { configState: PolicyConfigState; diagnostic: PolicyInitDiagnostic | null } {
+  const path = process.env.ROUTED_HARNESS_POLICY ?? new URL("../policy.json", import.meta.url);
+  let raw: string;
   try {
-    const path = process.env.ROUTED_HARNESS_POLICY ?? new URL("../policy.json", import.meta.url);
-    return parsePolicy(JSON.parse(readFileSync(path, "utf8")));
+    raw = readFileSync(path, "utf8");
   } catch (error) {
-    return { error: (error as NodeJS.ErrnoException).code === "ENOENT" ? "policy_missing" : "policy_invalid" };
+    const code = (error as NodeJS.ErrnoException).code === "ENOENT" ? "policy_missing" : "policy_invalid";
+    return {
+      configState: { error: code },
+      diagnostic: { error: code, phase: "policy_read", reason: safeErrorReason(error, "Unable to read policy file.") },
+    };
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return {
+      configState: { error: "policy_invalid" },
+      diagnostic: { error: "policy_invalid", phase: "policy_json", reason: safeErrorReason(error, "Invalid policy JSON.") },
+    };
+  }
+  const configState = parsePolicy(parsed);
+  if (!configState.config) {
+    return {
+      configState,
+      diagnostic: { error: configState.error, phase: "policy_schema", reason: "Policy schema validation failed." },
+    };
+  }
+  return { configState, diagnostic: null };
 }
 
 function readModelRef(value: string | undefined, variable: string): ModelRef {
@@ -82,8 +118,13 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   const coding = process.env.ROUTED_HARNESS_MODE === "coding";
   const trustedReadme = process.env.ROUTED_HARNESS_SCOPE === "public-readme";
   const referenceProbe = process.env.ROUTED_HARNESS_REFERENCE_PROBE === "1";
+  const referenceDelegate = optIn && referenceProbe && process.env.ROUTED_HARNESS_REFERENCE_DELEGATE === "1";
   const hostedCoding = coding && process.env.ROUTED_HARNESS_HOSTED_CODING === "1";
-  const configState = loadPolicy();
+  const runMode = process.env.ROUTED_HARNESS_BENCHMARK_MODE;
+  const benchmark = runMode === "A" || runMode === "B" || runMode === "Best";
+  const benchmarkPin = runMode === "A" ? { model: modelRef(hostedCodingModels[1]), thinkingLevel: "medium" as const }
+    : runMode === "B" ? { model: modelRef(hostedCodingModels[0]), thinkingLevel: "low" as const } : undefined;
+  const { configState, diagnostic: policyDiagnostic } = loadPolicy();
   const ceiling = configState.config?.taskCostCeilingUsd ?? null;
   const rates = new Map(configState.config?.rateCards.map((card) => [card.model, card]));
   const prefixes = configState.config?.sensitive.pathPrefixes ?? [];
@@ -100,13 +141,19 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   };
   let routingOff = false;
   let latest: { mode: string; summary: string; taskId: string } | undefined;
-  let taskCalls: { model: string; pinnedEstimateUsd: number | null }[] = [];
+  let taskCalls: { model: string; pinnedEstimateUsd: number | null; reportedUsd: number | null }[] = [];
   let taskStatus = "settled";
   let taskTouched = false;
   let referenceRequests = 0;
   let codingTask: CodingTask | undefined;
+  let codingInitFailure: { phase: string; reason: string } | undefined;
+  let unverifiedCodingFloorOverride = false;
+  let frontierEscalated = false;
   const getCodingTask = () => {
-    if (!codingTask) throw new Error("Coding task initialization failed.");
+    if (!codingTask) {
+      const detail = codingInitFailure ? ` (${codingInitFailure.phase}: ${codingInitFailure.reason})` : "";
+      throw new Error(`Coding task initialization failed${detail}.`);
+    }
     return codingTask;
   };
   let budget = new TaskBudget();
@@ -136,6 +183,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       probeEstimate,
       latencyEstimate,
       pinnedEstimateUsd,
+      ...(benchmark ? { benchmarkMode: runMode } : {}),
       routingMode: policy?.mode === "active" ? "active" : engine ? "shadow" : "probe",
       switchReason: policy?.mode === "active"
         ? policy.rules.find((name) => name.startsWith("switch_")) ?? "no_model_switch"
@@ -178,6 +226,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     taskStatus = "settled";
     taskTouched = false;
     referenceRequests = 0;
+    unverifiedCodingFloorOverride = false;
+    frontierEscalated = false;
     const owner = taskId;
     let journal: ReturnType<typeof createLedgerJournal> | undefined;
     budget = new TaskBudget(ledgerDirectory ? (checkpoint) => {
@@ -193,16 +243,41 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     cache = null;
     cacheEpoch++;
     write({ type: "extension_loaded", model: coding ? "routed-harness/coding" : "routed-harness/probe" });
+    if (policyDiagnostic && (optIn || coding)) {
+      write({ type: "policy_init_blocked", taskId, ...policyDiagnostic });
+    }
     if (coding) {
+      codingTask = undefined;
+      codingInitFailure = undefined;
       pi.setActiveTools(codingTools);
       const path = process.env.ROUTED_HARNESS_TASK_MANIFEST;
       const harborJson = ctx.mode === "json" && process.env.ROUTED_HARNESS_HARBOR === "1";
-      if ((ctx.mode !== "print" && !harborJson) || !isCoding(ctx.model) || referenceProbe || !path) return;
-      if (hostedCoding && (!harborJson || process.env.ROUTED_HARNESS_ENGINE !== "weighted")) return;
+      const recordInitFailure = (phase: string, reason: string) => {
+        codingInitFailure = { phase, reason };
+        write({ type: "coding_init_blocked", taskId, phase, reason });
+      };
+      if ((ctx.mode !== "print" && !harborJson) || !isCoding(ctx.model)) return;
+      if (referenceProbe) return recordInitFailure("precondition", "ROUTED_HARNESS_REFERENCE_PROBE cannot be enabled in coding mode.");
+      if (!path) return recordInitFailure("precondition", "Missing ROUTED_HARNESS_TASK_MANIFEST.");
+      if (runMode !== undefined && (!benchmark || !hostedCoding)) {
+        return recordInitFailure("precondition", "Benchmark mode requires hosted coding mode.");
+      }
+      if (hostedCoding && (!harborJson || process.env.ROUTED_HARNESS_ENGINE !== "weighted")) {
+        return recordInitFailure("precondition", "Hosted coding requires Harbor JSON mode and weighted engine.");
+      }
+      let phase = "manifest_read";
       try {
-        codingTask = new CodingTask(ctx.cwd, JSON.parse(readFileSync(path, "utf8")), harborJson);
-      } catch {
-        write({ type: "coding_init_blocked", taskId });
+        const rawManifest = readFileSync(path, "utf8");
+        phase = "manifest_json";
+        const manifest = JSON.parse(rawManifest);
+        phase = "coding_task_init";
+        codingTask = new CodingTask(ctx.cwd, manifest, harborJson,
+          (paths) => scope.observeVerified(paths));
+        const verifiedInitialPaths = codingTask.verifiedOrdinaryPaths(prefixes);
+        if (verifiedInitialPaths) scope = new ScopeTracker(prefixes, verifiedInitialPaths);
+        installTaskTestTool(pi, getCodingTask, codingTask.testNames());
+      } catch (error) {
+        recordInitFailure(phase, safeErrorReason(error, "Coding task initialization failed."));
       }
     }
   });
@@ -220,6 +295,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("tool_call", (event, ctx) => {
     if (coding) {
       if (codingTask && isCoding(ctx.model) && ctx.cwd === codingTask.root && codingTools.includes(event.toolName)) return;
+      if (codingTask?.repositoryMode) scope.observeVerified(null);
       write({ type: "coding_tool_blocked", taskId, rule: "coding_tool_allowlist" });
       return { block: true, reason: "Coding mode permits only its workspace tools." };
     }
@@ -227,6 +303,17 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     if (ctx.model?.provider === "routed-harness" && !isProbeRead(event.toolName, event.input, ctx.cwd)) {
       write({ type: "probe_tool_blocked", taskId, reason: "outside_readme_probe" });
       return { block: true, reason: "The integration probe permits reading only README.md." };
+    }
+  });
+  pi.on("tool_result", (event) => {
+    if (!coding || !event.isError || (event.details && typeof event.details === "object" && "outcome" in event.details)) return;
+    const text = event.content.map((part) => (part.type === "text" ? part.text : "")).join(" ");
+    if (text.startsWith("Coding mode permits only its workspace tools.") || text.startsWith("Coding task test is not allowed.")) {
+      return {
+        details: {
+          outcome: { category: "policy_rejected", tool: event.toolName, executed: false },
+        },
+      };
     }
   });
   pi.on("cache_warming_decision", (_event, ctx) => {
@@ -308,7 +395,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       latency.observe(target, message.durationMs);
     }
     const estimate = call.probeEstimate.proposed;
-    if (matched && hasUsage) taskCalls.push({ model: target.model, pinnedEstimateUsd: call.pinnedEstimateUsd });
+    if (matched && hasUsage) {
+      const cost = message.usage.cost;
+      taskCalls.push({ model: target.model, pinnedEstimateUsd: call.pinnedEstimateUsd,
+        reportedUsd: cost?.totalFromProvider === true && Number.isFinite(cost.total) && cost.total >= 0 ? cost.total : null });
+    }
     if (!matched || message.stopReason === "error" || message.stopReason === "aborted") taskStatus = message.stopReason === "aborted" ? "aborted" : "error";
     const projectedInputTokens = prefix.reduce((sum, part) => sum + part.tokens, 0);
     write({
@@ -363,12 +454,16 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const totalInput = snapshot.tokens.input + snapshot.tokens.cacheRead + snapshot.tokens.cacheWrite;
     const mix: Record<string, number> = Object.create(null);
     for (const { model } of taskCalls) mix[model] = (mix[model] ?? 0) + 1;
+    const accountingComplete = !snapshot.unknownCalls && !snapshot.pendingCalls && !snapshot.journalFailed && !snapshot.reservedUsd;
+    const actualBillingUsd = benchmark && accountingComplete && taskCalls.length && taskCalls.every((call) => call.reportedUsd !== null)
+      ? taskCalls.reduce((sum, call) => sum + call.reportedUsd!, 0) : null;
     write({ type: "task_receipt", taskId, status: event?.aborted ? "aborted" : taskStatus, modelMix: mix, budget: snapshot,
       ...(coding ? { codingLimits: codingTask?.snapshot() ?? null } : {}),
-      accountingComplete: !snapshot.unknownCalls && !snapshot.pendingCalls && !snapshot.journalFailed && !snapshot.reservedUsd,
+      ...(benchmark ? { benchmarkMode: runMode, actualBillingBasis: actualBillingUsd === null ? null : "provider_reported_all_calls" } : {}),
+      accountingComplete,
       referenceBudget: referenceProbe || hostedCoding ? { ceilingUsd: configState.config?.referenceCostCeilingUsd ?? null,
         estimatedUsd: snapshot.referenceEstimatedUsd, actual: false } : null,
-      cacheHitRate: totalInput ? snapshot.tokens.cacheRead / totalInput : null, actualBillingUsd: null,
+      cacheHitRate: totalInput ? snapshot.tokens.cacheRead / totalInput : null, actualBillingUsd,
       pinnedA: { model: baseline ? `${baseline.provider}/${baseline.id}` : null, basis: "cold_reference_estimate_on_observed_turns",
         estimateUsd: taskCalls.length && taskCalls.every((call) => call.pinnedEstimateUsd !== null)
           ? taskCalls.reduce((sum, call) => sum + call.pinnedEstimateUsd!, 0) : null } });
@@ -427,9 +522,21 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         return [{ physical, thinkingLevels: getSupportedThinkingLevels(physical),
           rates: rates.get(`${physical.provider}/${physical.id}`) }];
       });
-      const budgetBefore = parentBudget.snapshot(ceiling);
-      const plan = planSubtask(spec, { engine, configState, candidates, scope: scope.snapshot(), budget: budgetBefore,
-        latency: (model, thinking) => latency.estimate({ model, thinking }) });
+      const settings = optIn ? pi.getSettings() : undefined;
+      const delegateEnforce = referenceDelegate && trustedReadme ? {
+        journalEnabled: Boolean(ledgerDirectory && tracePath),
+        boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
+          && settings.retry.provider?.maxRetries === 0,
+        referenceProbe: true,
+      } : undefined;
+      const delegateCeiling = delegateEnforce ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
+      const budgetBefore = parentBudget.snapshot(delegateCeiling, Boolean(delegateEnforce));
+      const plan = planSubtask(spec, {
+        engine, configState, candidates, scope: scope.snapshot(), budget: budgetBefore,
+        latency: (model, thinking) => estimateLatency({ model, thinking }),
+        enforce: delegateEnforce,
+        trustedPaths: delegateEnforce ? ["README.md"] : null,
+      });
       const latencyLimit = configState.config?.latencyTargetMs;
       const executionSpec = { ...spec, timeoutMs: Math.min(spec.timeoutMs, Math.floor(latencyLimit ?? spec.timeoutMs)) };
       const fresh = { parentMessagesCopied: 0, userMessages: plan.context.messages.length,
@@ -440,7 +547,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         physical.provider === approved.model.provider && physical.id === approved.model.id);
       const bound = candidate && plan.policy.evidence.preDispatch.find(({ model }) =>
         model === `${candidate.physical.provider}/${candidate.physical.id}`)?.assessment?.economics.proposed?.modeledColdCostUsd;
-      if (!plan.policy.dispatchReady || !approved || !candidate || !candidate.rates || ceiling === null
+      if (!plan.policy.dispatchReady || !approved || !candidate || !candidate.rates || delegateCeiling === null
         || latencyLimit == null || executionSpec.timeoutMs < 1 || bound === undefined) {
         write({ ...trace, status: "dispatch_blocked", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
         if (ctx.hasUI) ctx.ui.notify("Subtask evaluated. Child dispatch is disabled or policy prerequisites are missing.", "warning");
@@ -448,7 +555,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       }
       const { text, ...outcome } = await runBoundedChild({
         spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
-        ceilingUsd: ceiling, upperBoundUsd: bound, signal: ctx.signal,
+        ceilingUsd: delegateCeiling, upperBoundUsd: bound, signal: ctx.signal, reference: Boolean(delegateEnforce),
         stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
       });
       write({ ...trace, ...outcome });
@@ -483,13 +590,17 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         return candidate?.api === entry.api && candidate.baseUrl === entry.baseUrl
           && ctx.modelRegistry.hasConfiguredAuth(candidate);
       }) : [];
-      if (hosted && hostedCandidates.length !== hostedCodingModels.length) {
+      if (hosted && (benchmarkPin
+        ? !hostedCandidates.some((entry) => sameModel(entry, benchmarkPin.model))
+        : hostedCandidates.length !== hostedCodingModels.length)) {
         taskStatus = "blocked";
         write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, rule: "hosted_coding_credentials" });
-        throw new Error("Both pinned hosted providers must have configured credentials.");
+        throw new Error(benchmarkPin ? "The pinned benchmark provider must have configured credentials."
+          : "Both pinned hosted providers must have configured credentials.");
       }
       const reference = active && referenceProbe;
-      if (reference && (!trustedReadme || !isPublicReadmeTask(request) || referenceRequests >= 2)) {
+      const authorizedDelegateParent = referenceDelegate && userPromptText(request) === delegateParentTask;
+      if (reference && (!trustedReadme || (!isPublicReadmeTask(request) && !authorizedDelegateParent) || referenceRequests >= 2)) {
         taskStatus = "blocked";
         write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason,
           rule: "reference_probe_boundary" });
@@ -502,20 +613,28 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         thinking: previous.thinkingLevel ?? "unknown" } : null;
       const estimate = (target: CallIdentity) => estimateCall(target, prefix, cache, rates.get(target.model), now);
       const stayEstimate = staying ? estimate(staying) : null;
+      const effectiveCeiling = reference || hosted ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
       function assess(ref: ModelRef, thinking: string) {
         const target = { model: `${ref.provider}/${ref.id}`, thinking };
         const rate = rates.get(target.model);
+        const physical = ctx.modelRegistry.find(ref.provider, ref.id);
         let proposed = estimate(target);
         if (active && proposed && rate) {
-          const physical = ctx.modelRegistry.find(ref.provider, ref.id);
           if (!physical || !(physical.contextWindow > 0) || !(physical.maxTokens > 0)) proposed = null;
           else proposed.modeledColdCostUsd = (physical.contextWindow * (rate.upperInput ?? Math.max(rate.input, rate.cacheRead, rate.cacheWrite))
             + physical.maxTokens * (rate.upperOutput ?? rate.output)) / 1e6;
         }
-        return { economics: compareCalls(stayEstimate, proposed, rate),
-          budget: budget.snapshot(ceiling), latency: estimateLatency(target) };
+        return {
+          economics: compareCalls(stayEstimate, proposed, rate),
+          budget: budget.snapshot(effectiveCeiling, reference || hosted),
+          latency: estimateLatency(target),
+          compatibility: checkProviderHistoryCompatibility(request.messages, {
+            provider: ref.provider, id: ref.id, api: physical?.api,
+          }),
+        };
       }
-      const context = engine && buildRoutingContext(request, modelB, modelA);
+      const previousFromUnknownScopeFloor = codingRoute && unverifiedCodingFloorOverride && !frontierEscalated;
+      const context = engine && buildRoutingContext(request, modelB, modelA, previousFromUnknownScopeFloor);
       const recommendation = context && engine?.recommend(structuredClone(context));
       const settings = active ? pi.getSettings() : undefined;
       const policy = (context || active) ? evaluatePolicy({
@@ -525,6 +644,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         previousModel: previous ? modelRef(previous.model) : null,
         trustedPaths: active && !codingRoute && trustedReadme && isPublicReadmeTask(request) ? ["README.md"] : null,
         observedScope: scope.snapshot(),
+        resolvedCodingScope: previousFromUnknownScopeFloor,
+        frontierEscalated: codingRoute ? frontierEscalated : undefined,
+        benchmarkPin: hosted && benchmark ? benchmarkPin : undefined,
         enforce: active ? { journalEnabled: Boolean(ledgerDirectory && tracePath),
           boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
             && settings.retry.provider?.maxRetries === 0, referenceProbe: reference, referenceCoding: hosted, codingTask: codingRoute } : undefined,
@@ -580,6 +702,24 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         }
         if (reference) referenceRequests++;
         pending = { call, startedAt: performance.now(), prefix, ledger: budget, attempts: newAttempts(), googleResponseIds: new Set() };
+      }
+      if (codingRoute && policy) {
+        const genuineSignal = policy.evidence.scope === "sensitive"
+          || policy.evidence.tools.failedTestCommands > 0
+          || policy.evidence.tools.repeatedFailures > 0
+          || policy.evidence.tools.openFailures > 0
+          || (recommendation?.tier === "frontier" && !previousFromUnknownScopeFloor);
+        if (genuineSignal) {
+          frontierEscalated = true;
+          unverifiedCodingFloorOverride = false;
+        } else if (policy.rules.includes("recovery_observed") || policy.approved?.model.tier === "economy") {
+          frontierEscalated = false;
+          unverifiedCodingFloorOverride = false;
+        } else if (policy.evidence.scope === "unknown"
+          && policy.approved?.model.tier === "frontier"
+          && policy.rules.includes("unknown_scope_sensitive_floor")) {
+          unverifiedCodingFloorOverride = true;
+        }
       }
       return { model, thinkingLevel: thinking };
     };

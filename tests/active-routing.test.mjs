@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import extension from "../src/index.ts";
+import { DEFAULT_THINKING_LEVEL } from "../node_modules/@earendil-works/pi-coding-agent/dist/core/defaults.js";
 import { crossProviderTask, readmeTask } from "../src/probe-task.ts";
 
 const [frontier, economy] = [
@@ -17,7 +18,7 @@ const usage = { input: 5, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 9
 const auto = { provider: "routed-harness", id: "auto" };
 const request = (text = readmeTask) => ({ reason: "user", thinkingLevel: "high", messages: [{ role: "user", content: text }] });
 
-function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false } = {}) {
+function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false, repository = false, benchmarkMode, manifest } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "active-router-test-"));
   const trace = join(dir, "trace.jsonl");
   const configPath = join(dir, "policy.json");
@@ -25,6 +26,8 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
     ROUTED_HARNESS_MODE: mode, ROUTED_HARNESS_ENGINE: engine, ROUTED_HARNESS_SCOPE: "public-readme",
     ROUTED_HARNESS_TRACE: trace, ROUTED_HARNESS_POLICY: configPath, ROUTED_HARNESS_LEDGER_DIR: dir,
     ROUTED_HARNESS_REFERENCE_PROBE: reference ? "1" : "0",
+    ...(benchmarkMode ? { ROUTED_HARNESS_BENCHMARK_MODE: benchmarkMode } : {}),
+    ...(repository ? { ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json") } : {}),
     ...(hosted ? { ROUTED_HARNESS_HARBOR: "1", ROUTED_HARNESS_HOSTED_CODING: "1",
       ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json") } : {}),
   };
@@ -52,20 +55,21 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
   const models = new Map();
   const commands = new Map();
   const pins = [];
+  const tools = new Map();
   extension({
     on: (event, handler) => handlers.set(event, handler),
     registerCommand: (name, command) => commands.set(name, command.handler),
     registerVirtualModel: (model) => models.set(model.id, model.route),
     getSettings: () => providerSettings,
-    registerTool: () => {},
+    registerTool: (tool) => tools.set(tool.name, tool),
     setActiveTools: () => {},
     setModel: async (model) => { pins.push(model); return true; },
   });
   const candidates = hosted ? [
     { ...physical[0], api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" },
     { ...physical[1], api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
-  ] : physical;
-  const ctx = { model: hosted ? { ...auto, id: "coding" } : auto, cwd: dir, mode: "json",
+  ] : repository ? physical.map((entry) => ({ ...entry, api: "routed-harness-local-coding" })) : physical;
+  const ctx = { model: hosted || repository ? { ...auto, id: "coding" } : auto, cwd: dir, mode: hosted || !repository ? "json" : "print",
     abort: () => {}, hasUI: false, isIdle: () => true, modelRegistry: {
       find: (provider, id) => candidates.find(model => model.provider === provider && model.id === id),
       hasConfiguredAuth: () => true,
@@ -73,10 +77,19 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
   if (hosted) writeFileSync(env.ROUTED_HARNESS_TASK_MANIFEST, JSON.stringify({
     read: [], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 4,
   }));
+  if (repository) {
+    mkdirSync(join(dir, "payments"));
+    writeFileSync(join(dir, "answer.cjs"), "ordinary");
+    writeFileSync(join(dir, "payments/code.cjs"), "sensitive");
+    writeFileSync(env.ROUTED_HARNESS_TASK_MANIFEST, JSON.stringify(manifest ?? {
+      repository: { readRoots: ["payments"], editRoots: [] }, read: ["answer.cjs"], edit: [],
+      tests: {}, deadlineMs: 10000, maxTurns: 8,
+    }));
+  }
   handlers.get("session_start")({}, ctx);
   t.after(() => handlers.get("session_shutdown")());
   return {
-    ctx, pins, models, handlers, commands, readTrace: () => readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse),
+    ctx, pins, models, handlers, commands, tools, readTrace: () => readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse),
     route: (input) => models.get(ctx.model.id)(input, ctx),
     complete: ({ model, thinkingLevel }, stopReason = "stop", status = 200, responseId, durationMs = 11) => {
       if (status !== null) handlers.get("after_provider_response")({ status });
@@ -249,4 +262,669 @@ test("hosted coding requires both pinned providers and uses reference accounting
   assert.equal(receipt.accountingComplete, true);
   assert.ok(receipt.referenceBudget.estimatedUsd > 0);
   assert.equal(receipt.actualBillingUsd, null);
+});
+
+for (const engine of ["rules", "weighted"]) {
+  test(`${engine} applies verified coding scope, failure escalation and recovery through shared policy`, async (t) => {
+    const h = harness(t, engine, { mode: "coding", repository: true });
+    const work = request("Read answer.cjs");
+    const observe = (path) => h.tools.get("task_read").execute("read", { path });
+    const messages = [...work.messages];
+    const addTest = (id, name, isError) => messages.push(
+      { role: "assistant", content: [{ type: "toolCall", id, name: "task_test", arguments: { name } }] },
+      { role: "toolResult", toolName: "task_test", toolCallId: id, isError });
+    const first = h.route(work);
+    assert.equal(first.model.provider, "openai-codex");
+    h.complete(first);
+    await observe("answer.cjs");
+    const next = (previous) => h.route({ ...work, messages: [...messages], reason: "continuation", previous });
+    const ordinary = next(first);
+    if (engine === "weighted") assert.equal(ordinary.model.provider, "google");
+    h.complete(ordinary);
+    addTest("failed", "check", true);
+    const escalated = next(ordinary);
+    assert.equal(escalated.model.provider, "openai-codex");
+    assert.equal(escalated.thinkingLevel, engine === "rules" ? "high" : "medium");
+    h.complete(escalated);
+    addTest("different", "unrelated", false);
+    const stillFailed = next(escalated);
+    assert.equal(stillFailed.model.provider, "openai-codex");
+    h.complete(stillFailed);
+    addTest("passed", "check", false);
+    const recovered = next(stillFailed);
+    assert.equal(recovered.model.provider, "google");
+    h.complete(recovered);
+    await observe("payments/code.cjs");
+    await observe("answer.cjs");
+    await assert.rejects(observe("../unknown"), /denied/);
+    const sensitive = next(recovered);
+    assert.equal(sensitive.model.provider, "openai-codex");
+    h.complete(sensitive);
+    const calls = h.readTrace().filter((entry) => entry.type === "call");
+    assert.deepEqual(calls.map((call) => call.policy.evidence.scope),
+      ["unknown", "ordinary", "ordinary", "ordinary", "ordinary", "sensitive"]);
+    assert.ok(calls[2].policy.rules.includes("failure_escalation"));
+    assert.ok(calls[4].policy.rules.includes("recovery_observed"));
+    assert.ok(calls[5].policy.rules.includes("sensitive_floor"));
+  });
+}
+
+test("ambiguous coding operations keep the unknown floor on later ordinary reads", async (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true });
+  const work = request("Read answer.cjs");
+  const first = h.route(work);
+  h.complete(first);
+  const read = h.tools.get("task_read").execute;
+  await assert.rejects(read("denied", { path: "../outside" }), /denied/);
+  await read("ordinary", { path: "answer.cjs" });
+  const second = h.route({ ...work, reason: "continuation", previous: first });
+  h.complete(second);
+  assert.equal(h.readTrace().at(-1).policy.evidence.scope, "unknown");
+  assert.equal(second.model.provider, "openai-codex");
+});
+
+test("benchmark A and B never switch, and Best applies the shared unknown-scope floor", async (t) => {
+  for (const [mode, expected, effort] of [["A", frontier, DEFAULT_THINKING_LEVEL], ["B", economy, "low"], ["Best", frontier, "medium"]]) {
+    await t.test(mode, (subtest) => {
+      const h = harness(subtest, "weighted", { hosted: true, mode: "coding", benchmarkMode: mode });
+      const work = request("Read the repository files");
+      const first = h.route(work);
+      assert.equal(first.model.provider, expected.provider);
+      assert.equal(first.thinkingLevel, effort);
+      h.complete(first);
+      const next = h.route({ ...work, reason: "continuation", previous: first, messages: [...work.messages,
+        { role: "assistant", content: [{ type: "toolCall", id: "f", name: "task_test", arguments: { name: "native" } }] },
+        { role: "toolResult", toolCallId: "f", isError: true }] });
+      assert.equal(next.model.provider, expected.provider);
+      if (mode !== "Best") assert.equal(next.thinkingLevel, effort);
+      h.complete(next);
+      h.handlers.get("agent_settled")({ aborted: false });
+      const trace = h.readTrace();
+      const calls = trace.filter((event) => event.type === "call");
+      assert.ok(calls.every((call) => call.benchmarkMode === mode && !call.switched));
+      assert.ok(calls.every((call) => call.policy.rules.includes(mode === "Best" ? "unknown_scope_sensitive_floor" : "benchmark_model_pin")));
+      assert.equal(trace.at(-1).benchmarkMode, mode);
+      assert.equal(trace.at(-1).accountingComplete, true);
+    });
+  }
+});
+
+test("benchmark pin fails closed on missing authentication and a mismatched prior dispatch", (t) => {
+  const h = harness(t, "weighted", { hosted: true, mode: "coding", benchmarkMode: "B" });
+  h.ctx.modelRegistry.hasConfiguredAuth = (candidate) => candidate.provider !== economy.provider;
+  assert.throws(() => h.route(request()), /pinned benchmark provider/);
+  h.ctx.modelRegistry.hasConfiguredAuth = () => true;
+  assert.throws(() => h.route({ ...request(), reason: "continuation", previous: { model: frontier, thinkingLevel: "medium" } }),
+    /previous dispatch did not use the pinned/);
+});
+
+test("initialization failures report safe policy and coding diagnostic reasons without leaking secrets", (t) => {
+  const keys = [
+    "ROUTED_HARNESS_MODE", "ROUTED_HARNESS_ENGINE", "ROUTED_HARNESS_HARBOR", "ROUTED_HARNESS_HOSTED_CODING",
+    "ROUTED_HARNESS_BENCHMARK_MODE", "ROUTED_HARNESS_TRACE", "ROUTED_HARNESS_POLICY",
+    "ROUTED_HARNESS_LEDGER_DIR", "ROUTED_HARNESS_TASK_MANIFEST", "SECRET_TOKEN_FIXTURE",
+  ];
+  const beforeEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const [key, value] of Object.entries(beforeEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const scenario of ["missing_policy", "invalid_policy_json", "missing_manifest", "invalid_manifest"]) {
+    const dir = mkdtempSync(join(tmpdir(), "active-init-diag-"));
+    const trace = join(dir, "trace.jsonl");
+    const policyPath = join(dir, "policy.json");
+    const manifestPath = join(dir, "manifest.json");
+    const env = {
+      ROUTED_HARNESS_MODE: "coding",
+      ROUTED_HARNESS_ENGINE: "weighted",
+      ROUTED_HARNESS_HARBOR: "1",
+      ROUTED_HARNESS_HOSTED_CODING: "1",
+      ROUTED_HARNESS_BENCHMARK_MODE: "A",
+      ROUTED_HARNESS_TRACE: trace,
+      ROUTED_HARNESS_POLICY: scenario === "missing_policy" ? join(dir, "absent-policy.json") : policyPath,
+      ROUTED_HARNESS_LEDGER_DIR: dir,
+      ROUTED_HARNESS_TASK_MANIFEST: scenario === "missing_manifest" ? join(dir, "absent-manifest.json") : manifestPath,
+      SECRET_TOKEN_FIXTURE: "sk-secret-sentinel-should-never-appear",
+    };
+    Object.assign(process.env, env);
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(policyPath, scenario === "invalid_policy_json" ? "{bad json sk-leaked-token" : JSON.stringify({
+      version: "0.3.0", models: [frontier, economy], minimumTier: "economy", allowModelSwitches: true,
+      sensitive: { pathPrefixes: ["auth", "payments"], minimumTier: "frontier", minimumThinking: "medium" },
+      taskCostCeilingUsd: null, referenceCostCeilingUsd: 1, latencyTargetMs: 100, rateCards: [], latencyBaselines: [],
+    }));
+    writeFileSync(manifestPath, scenario === "invalid_manifest"
+      ? JSON.stringify({ workdir: "/testbed", read: ["../escape"], edit: [], tests: {}, deadlineMs: 1000, maxTurns: 2 })
+      : JSON.stringify({ read: [], edit: [], tests: {}, deadlineMs: 1000, maxTurns: 2 }));
+    const handlers = new Map();
+    const models = new Map();
+    extension({
+      on: (event, handler) => handlers.set(event, handler),
+      registerCommand: () => {},
+      registerVirtualModel: (model) => models.set(model.id, model.route),
+      getSettings: () => settings,
+      registerTool: () => {},
+      setActiveTools: () => {},
+      setModel: async () => true,
+    });
+    const ctx = {
+      model: { ...auto, id: "coding" }, cwd: dir, mode: "json", abort: () => {}, hasUI: false, isIdle: () => true,
+      modelRegistry: { find: () => undefined, hasConfiguredAuth: () => true },
+    };
+    handlers.get("session_start")({}, ctx);
+    t.after(() => handlers.get("session_shutdown")());
+    const events = readFileSync(trace, "utf8").trim().split("\n").map(JSON.parse);
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /sk-secret-sentinel-should-never-appear|sk-leaked-token/);
+    if (scenario === "missing_policy" || scenario === "invalid_policy_json") {
+      const policyEvent = events.find((entry) => entry.type === "policy_init_blocked");
+      assert.ok(policyEvent, `expected policy_init_blocked for ${scenario}`);
+      assert.equal(policyEvent.error, scenario === "missing_policy" ? "policy_missing" : "policy_invalid");
+      assert.equal(policyEvent.phase, scenario === "missing_policy" ? "policy_read" : "policy_json");
+      assert.ok(typeof policyEvent.reason === "string" && policyEvent.reason.length > 0);
+    } else {
+      const codingEvent = events.find((entry) => entry.type === "coding_init_blocked");
+      assert.ok(codingEvent, `expected coding_init_blocked for ${scenario}`);
+      assert.equal(codingEvent.phase, scenario === "missing_manifest" ? "manifest_read" : "coding_task_init");
+      assert.ok(typeof codingEvent.reason === "string" && codingEvent.reason.length > 0);
+      assert.throws(() => models.get("coding")(request(), ctx),
+        scenario === "missing_manifest" ? /manifest_read/ : /coding_task_init/);
+    }
+  }
+});
+
+test("unknown-complexity coding prompt can downgrade after ordinary scope without escalation stickiness, while keeping real escalation", async (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true });
+  // Non-simplePrompt bug report => complexity "unknown" (score 2).
+  const bugPrompt = request("Library crashes when helper receives a keyword parameter named func.");
+  const first = h.route(bugPrompt);
+  assert.equal(first.model.provider, "openai-codex");
+  h.complete(first);
+
+  // Observe ordinary read => scope turns ordinary with zero open failures.
+  await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  const second = h.route({ ...bugPrompt, reason: "continuation", previous: first });
+  assert.equal(second.model.provider, "google");
+  h.complete(second);
+  const calls = h.readTrace().filter((entry) => entry.type === "call");
+  assert.ok(calls[1].policy.rules.includes("coding_scope_verified"));
+  assert.ok(!calls[1].policy.rules.includes("hold_frontier_until_recovery"));
+
+  // Genuine execution_failed test still escalates and holds frontier until recovery.
+  const messages = [
+    ...bugPrompt.messages,
+    { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "task_test", arguments: { name: "check" } }] },
+    { role: "toolResult", toolName: "task_test", toolCallId: "t1", isError: true,
+      content: [{ type: "text", text: "Test failed (exit 1)." }],
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "check", exitCode: 1 } } },
+  ];
+  const escalated = h.route({ ...bugPrompt, reason: "continuation", previous: second, messages });
+  assert.equal(escalated.model.provider, "openai-codex");
+  h.complete(escalated);
+  // Passing unrelated command keeps frontier via hold_frontier_until_recovery.
+  const stillEscalated = h.route({
+    ...bugPrompt,
+    reason: "continuation",
+    previous: escalated,
+    messages: [
+      ...messages,
+      { role: "assistant", content: [{ type: "toolCall", id: "t2", name: "task_test", arguments: { name: "other" } }] },
+      { role: "toolResult", toolName: "task_test", toolCallId: "t2", isError: false },
+    ],
+  });
+  assert.equal(stillEscalated.model.provider, "openai-codex");
+  h.complete(stillEscalated);
+  assert.ok(h.readTrace().filter((entry) => entry.type === "call").at(-1).policy.rules.includes("hold_frontier_until_recovery"));
+});
+
+test("rejected task_test and validation errors do not trigger failedTestCommands or high thinking escalation", async (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true });
+  const work = request("Fix decorator keyword forwarding bug.");
+  const first = h.route(work);
+  assert.equal(first.model.provider, "openai-codex");
+  h.complete(first);
+
+  await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  const msgs = [
+    ...work.messages,
+    { role: "assistant", content: [{ type: "toolCall", id: "bad-test", name: "task_test", arguments: { name: "pytest" } }] },
+    { role: "toolResult", toolName: "task_test", toolCallId: "bad-test", isError: true,
+      content: [{ type: "text", text: "Coding task test is not allowed." }],
+      details: { outcome: { category: "policy_rejected", tool: "task_test", executed: false, testName: "pytest" } } },
+    { role: "assistant", content: [{ type: "toolCall", id: "dup-patch", name: "task_patch", arguments: { changes: [] } }] },
+    { role: "toolResult", toolName: "task_patch", toolCallId: "dup-patch", isError: true,
+      content: [{ type: "text", text: "Coding task file access denied: each path may appear at most once per task_patch call." }],
+      details: { outcome: { category: "validation_error", tool: "task_patch", executed: false } } },
+  ];
+  const next = h.route({ ...work, reason: "continuation", previous: first, messages: msgs });
+  assert.equal(next.model.provider, "google");
+  assert.equal(next.thinkingLevel, "medium");
+  h.complete(next);
+  const lastCall = h.readTrace().filter((entry) => entry.type === "call").at(-1);
+  assert.equal(lastCall.recommendation.evidence.tools.openFailures, 0);
+  assert.equal(lastCall.recommendation.evidence.tools.failedTestCommands, 0);
+  assert.equal(lastCall.policy.evidence.scope, "ordinary");
+  assert.ok(!lastCall.policy.rules.includes("failure_escalation"));
+});
+
+test("cache-aware tuning policy models observed prefix reuse, switch cache loss and compaction invalidation while keeping cold bounds", async (t) => {
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const h = harness(t, "weighted", { hosted: true, mode: "coding", overrides: tunedPolicy });
+  const work = request(`Read the repository bug report.\n${"context ".repeat(400)}`);
+  const first = h.route(work);
+  assert.equal(first.model.provider, "openai-codex");
+  // Complete first turn with zero observed cacheRead -> next call must NOT assume cache reuse.
+  h.handlers.get("after_provider_response")({ status: 200 });
+  h.handlers.get("message_end")({
+    message: { ...first.model, role: "assistant", model: first.model.id, thinkingLevel: first.thinkingLevel,
+      usage: { input: 1000, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 1020 }, stopReason: "stop", durationMs: 50 },
+  });
+  const second = h.route({ ...work, reason: "continuation", previous: first, messages: [
+    ...work.messages,
+    { role: "assistant", content: [{ type: "text", text: "checking" }] },
+  ] });
+  // Stay candidate had 0 observed reusable tokens.
+  const callsBeforeHit = h.readTrace().filter((entry) => entry.type === "call");
+  assert.equal(callsBeforeHit[0].policy.evidence.preDispatch[0].assessment.economics.proposed.cacheAssumption, "no_cache_observation");
+
+  // Complete second call on frontier with positive cacheRead to verify observed reuse & cross-model loss calculation.
+  h.handlers.get("after_provider_response")({ status: 200 });
+  h.handlers.get("message_end")({
+    message: { ...second.model, role: "assistant", model: second.model.id, thinkingLevel: second.thinkingLevel,
+      usage: { input: 200, output: 20, cacheRead: 800, cacheWrite: 0, totalTokens: 1020 }, stopReason: "stop", durationMs: 50 },
+  });
+  const third = h.route({ ...work, reason: "continuation", previous: second, messages: [
+    ...work.messages,
+    { role: "assistant", content: [{ type: "text", text: "checking" }] },
+    { role: "user", content: "Read more" },
+  ] });
+  h.complete(third);
+  // Compaction invalidates warm cache observation and (with extension-driven unknown billing) fails closed.
+  h.handlers.get("session_compact")({ compactionEntry: { usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 60 } }, fromExtension: true });
+  assert.throws(() => h.route({ ...work, reason: "continuation", previous: third, messages: [
+    ...work.messages,
+    { role: "user", content: "After compact" },
+  ] }), /No quality-eligible choice/);
+  const events = h.readTrace();
+  const calls = events.filter((entry) => entry.type === "call");
+  const stayAssessment = calls[2].policy.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol").assessment;
+  assert.equal(stayAssessment.economics.stay.cacheAssumption, "observed_prefix_reuse");
+  assert.equal(stayAssessment.economics.stay.tokens.cacheRead, 800);
+  // Modeled cold upper bound remains governed by contextWindow * upperInput + maxTokens * upperOutput.
+  assert.equal(stayAssessment.economics.proposed.modeledColdCostUsd, (4000 * 10 + 400 * 15) / 1e6);
+  const blocked = events.filter((entry) => entry.type === "route_blocked").at(-1);
+  const compactEntry = blocked.policy.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol");
+  assert.equal(compactEntry.assessment.economics.stay.cacheAssumption, "compaction");
+  assert.ok(compactEntry.rejectedBy.includes("budget_unknown"));
+});
+
+test("provider-history compatibility gate rejects incompatible switches to Gemini 3+ and falls back through shared policy", async (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true });
+  const bugPrompt = request("Library crashes when helper receives a keyword argument.");
+  const first = h.route(bugPrompt);
+  assert.equal(first.model.provider, "openai-codex");
+  h.complete(first, "toolUse");
+
+  // Simulate ordinary scope after an OpenAI Codex tool call (Best-v2 sequence).
+  await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  const foreignHistory = [
+    ...bugPrompt.messages,
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "call_1", name: "task_read", arguments: { path: "answer.cjs" } }],
+    },
+    { role: "toolResult", toolName: "task_read", toolCallId: "call_1", isError: false },
+  ];
+  const fallback = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: foreignHistory });
+  assert.equal(fallback.model.provider, "openai-codex");
+  assert.equal(fallback.model.id, "gpt-6.2-sol");
+  h.complete(fallback);
+
+  const calls = h.readTrace().filter((entry) => entry.type === "call");
+  const decision = calls[1].policy;
+  assert.equal(calls[1].switched, false);
+  assert.equal(calls[1].switchReason, "no_model_switch");
+  assert.ok(decision.rules.includes("coding_scope_verified"));
+  assert.ok(decision.rules.includes("provider_history_incompatible"));
+  assert.match(decision.explanation, /thought_signature/);
+  const geminiCheck = decision.evidence.preDispatch.find((item) => item.model === "google/gemini-3.5-flash-lite");
+  assert.deepEqual(geminiCheck.rejectedBy, ["provider_history_incompatible"]);
+  assert.equal(geminiCheck.compatibility.compatible, false);
+  assert.equal(geminiCheck.compatibility.code, "provider_history_incompatible");
+  const gptCheck = decision.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol");
+  assert.deepEqual(gptCheck.rejectedBy, []);
+  assert.deepEqual(gptCheck.compatibility, { compatible: true });
+
+  // Same-model Gemini 3+ toolCall missing thoughtSignature also rejects cleanly.
+  const unsignedGemini = [
+    ...bugPrompt.messages,
+    {
+      role: "assistant",
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+      api: "google-generative-ai",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g1", name: "task_read", arguments: { path: "answer.cjs" } }],
+    },
+    { role: "toolResult", toolName: "task_read", toolCallId: "g1", isError: false },
+  ];
+  const unsignedFallback = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: unsignedGemini });
+  assert.equal(unsignedFallback.model.provider, "openai-codex");
+  assert.ok(h.readTrace().filter((entry) => entry.type === "call").at(-1).policy.rules.includes("provider_history_incompatible"));
+  h.complete(unsignedFallback);
+
+  // Errored OpenAI turn without retained tool calls does NOT block Gemini.
+  const abortedOpenAi = [
+    ...bugPrompt.messages,
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "error",
+      content: [{ type: "toolCall", id: "err_1", name: "task_read", arguments: { path: "answer.cjs" } }],
+    },
+  ];
+  const compatibleAfterError = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: abortedOpenAi });
+  assert.equal(compatibleAfterError.model.provider, "google");
+  h.complete(compatibleAfterError);
+});
+
+test("compatible signed Gemini history stays eligible and Gemini-to-GPT switching remains valid", (t) => {
+  const h = harness(t, "weighted");
+  const first = h.route(request());
+  assert.equal(first.model.provider, "google");
+  h.complete(first, "toolUse", null, "stream-g1");
+
+  // Same-model Gemini 3+ continuation with valid base64 thoughtSignature stays on Gemini.
+  const signedGeminiHistory = [
+    ...request().messages,
+    {
+      role: "assistant",
+      provider: "google",
+      model: "gemini-3.5-flash-lite",
+      api: "fixture",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g1", name: "read", arguments: { path: "README.md" }, thoughtSignature: "c2lnbmF0dXJl" }],
+    },
+    { role: "toolResult", toolCallId: "g1", isError: false },
+  ];
+  const stayGemini = h.route({ ...request(), reason: "continuation", previous: first, messages: signedGeminiHistory });
+  assert.equal(stayGemini.model.provider, "google");
+  h.complete(stayGemini, "toolUse", null, "stream-g2");
+
+  // Sensitive scope after Gemini toolCall still cleanly switches UP to GPT-6.2 Sol.
+  const blocked = h.handlers.get("tool_call")({ toolName: "read", input: { path: "auth/private.md" } }, h.ctx);
+  assert.equal(blocked.block, true);
+  const escalateToGpt = h.route({
+    ...request(),
+    reason: "continuation",
+    previous: stayGemini,
+    messages: [...signedGeminiHistory, { role: "toolResult", toolCallId: "blocked", isError: true }],
+  });
+  assert.equal(escalateToGpt.model.provider, "openai-codex");
+  assert.equal(escalateToGpt.model.id, "gpt-6.2-sol");
+  h.complete(escalateToGpt);
+  const calls = h.readTrace().filter((entry) => entry.type === "call");
+  assert.equal(calls[2].switched, true);
+  assert.deepEqual(calls[2].policy.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol").compatibility, {
+    compatible: true,
+  });
+});
+
+test("shared policy blocks fail-closed when Gemini 3+ is incompatible and no compatible fallback exists", (t) => {
+  const onlyEconomy = { provider: "google", id: "gemini-3.5-flash-lite", tier: "economy" };
+  const h = harness(t, "weighted", {
+    overrides: {
+      models: [onlyEconomy],
+      sensitive: { pathPrefixes: ["auth", "payments"], minimumTier: "economy", minimumThinking: "medium" },
+      latencyBaselines: ["low", "medium", "high"].map((thinkingLevel) => ({
+        provider: onlyEconomy.provider, id: onlyEconomy.id, thinkingLevel, estimatedMs: 10, samples: 1,
+      })),
+    },
+  });
+  const incompatibleMessages = [
+    ...request().messages,
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "o1", name: "read", arguments: { path: "README.md" } }],
+    },
+    { role: "toolResult", toolCallId: "o1", isError: false },
+  ];
+  assert.throws(
+    () => h.route({ ...request(), reason: "continuation", messages: incompatibleMessages }),
+    /No quality-eligible choice passes the compatibility/,
+  );
+  const blocked = h.readTrace().filter((entry) => entry.type === "route_blocked").at(-1);
+  assert.ok(blocked.policy.rules.includes("provider_history_incompatible"));
+  assert.ok(blocked.policy.rules.includes("pre_dispatch_conflict"));
+  assert.deepEqual(blocked.policy.evidence.preDispatch[0].rejectedBy, ["provider_history_incompatible"]);
+});
+
+test("post-recovery routing selects compatible calibrated gpt-6.2-sol low fallback instead of blocking on latency_unknown", async (t) => {
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const bugPrompt = request("Library crashes when helper forwards keyword argument func.");
+  const buildMessages = (passed) => [
+    ...bugPrompt.messages,
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "o1", name: "task_read", arguments: { path: "answer.cjs" } }],
+    },
+    { role: "toolResult", toolName: "task_read", toolCallId: "o1", isError: false },
+    {
+      role: "assistant",
+      provider: "openai-codex",
+      model: "gpt-6.2-sol",
+      api: "openai-codex-responses",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "t1", name: "task_test", arguments: { name: "suite" } }],
+    },
+    {
+      role: "toolResult",
+      toolName: "task_test",
+      toolCallId: "t1",
+      isError: true,
+      content: [{ type: "text", text: "Test failed (exit 1)." }],
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "suite", exitCode: 1 } },
+    },
+    ...(passed ? [
+      {
+        role: "assistant",
+        provider: "openai-codex",
+        model: "gpt-6.2-sol",
+        api: "openai-codex-responses",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "t2", name: "task_test", arguments: { name: "suite" } }],
+      },
+      {
+        role: "toolResult",
+        toolName: "task_test",
+        toolCallId: "t2",
+        isError: false,
+        content: [{ type: "text", text: "10 passed" }],
+        details: { outcome: { category: "passed", tool: "task_test", executed: true, testName: "suite", exitCode: 0 } },
+      },
+    ] : []),
+  ];
+
+  const uncalibratedPolicy = {
+    ...tunedPolicy,
+    latencyBaselines: tunedPolicy.latencyBaselines.filter(
+      (entry) => !(entry.provider === "openai-codex" && entry.id === "gpt-6.2-sol" && entry.thinkingLevel === "low"),
+    ),
+  };
+
+  // Uncalibrated gpt-6.2-sol@low reproduces Best-v4 Turn 12 pre_dispatch_conflict (latency_unknown).
+  const uncalibrated = harness(t, "weighted", { hosted: true, repository: true, mode: "coding", overrides: uncalibratedPolicy });
+  const firstUncal = uncalibrated.route(bugPrompt);
+  uncalibrated.complete(firstUncal, "toolUse");
+  await uncalibrated.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  assert.throws(
+    () => uncalibrated.route({ ...bugPrompt, reason: "continuation", previous: firstUncal, messages: buildMessages(true) }),
+    /No quality-eligible choice passes the compatibility/,
+  );
+  const blockedEntry = uncalibrated.readTrace().filter((entry) => entry.type === "route_blocked").at(-1);
+  assert.ok(blockedEntry.policy.rules.includes("recovery_observed"));
+  assert.ok(blockedEntry.policy.rules.includes("provider_history_incompatible"));
+  assert.deepEqual(blockedEntry.policy.evidence.preDispatch.find((p) => p.model === "openai-codex/gpt-6.2-sol").rejectedBy, ["latency_unknown"]);
+
+  // Adding calibrated gpt-6.2-sol@low allows compatible fallback after recovery_observed.
+  const calibratedPolicy = {
+    ...uncalibratedPolicy,
+    latencyBaselines: [
+      ...uncalibratedPolicy.latencyBaselines,
+      { provider: "openai-codex", id: "gpt-6.2-sol", thinkingLevel: "low", estimatedMs: 2100, samples: 1 },
+    ],
+  };
+  const h = harness(t, "weighted", { hosted: true, repository: true, mode: "coding", overrides: calibratedPolicy });
+  const first = h.route(bugPrompt);
+  h.complete(first, "toolUse");
+  await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  const escalated = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: buildMessages(false) });
+  assert.equal(escalated.model.provider, "openai-codex");
+  assert.equal(escalated.thinkingLevel, "high");
+  h.complete(escalated, "toolUse");
+
+  const recovered = h.route({ ...bugPrompt, reason: "continuation", previous: escalated, messages: buildMessages(true) });
+  assert.equal(recovered.model.provider, "openai-codex");
+  assert.equal(recovered.model.id, "gpt-6.2-sol");
+  assert.equal(recovered.thinkingLevel, "low");
+  h.complete(recovered);
+
+  const recoveredCall = h.readTrace().filter((entry) => entry.type === "call").at(-1);
+  assert.equal(recoveredCall.switched, false);
+  assert.equal(recoveredCall.policy.dispatchReady, true);
+  assert.ok(recoveredCall.policy.rules.includes("recovery_observed"));
+  assert.ok(recoveredCall.policy.rules.includes("provider_history_incompatible"));
+  assert.equal(recoveredCall.policy.evidence.preDispatch.find((p) => p.model === "openai-codex/gpt-6.2-sol").assessment.latency.estimatedMs, 2100);
+});
+
+test("verified ordinary coding manifest starts on Gemini, escalates to GPT on failed test with cache loss, and fails closed on sensitive roots", async (t) => {
+  const tunedPolicy = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
+  const h = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: tunedPolicy,
+    manifest: {
+      verifiedScope: "ordinary",
+      repository: { readRoots: ["answer.cjs", "app", "tests"], editRoots: ["app"] },
+      read: ["answer.cjs"],
+      edit: [],
+      tests: { unit: { runner: "node", path: "tests/unit.mjs" } },
+      deadlineMs: 10000,
+      maxTurns: 8,
+    },
+  });
+  mkdirSync(join(h.ctx.cwd, "app"));
+  mkdirSync(join(h.ctx.cwd, "tests"));
+  writeFileSync(join(h.ctx.cwd, "tests/unit.mjs"), "console.log('ok');\n");
+  const prompt = request("Inspect the files under app/ and tests/, fix the bugs, and verify with task_test.");
+
+  // Turn 1: verified ordinary scope dispatches economy Gemini without unknown_scope_sensitive_floor.
+  const first = h.route(prompt);
+  assert.equal(first.model.provider, "google");
+  assert.equal(first.model.id, "gemini-3.5-flash-lite");
+  h.handlers.get("provider_stream_event")({ provider: "google", model: first.model.id, data: { responseId: "gem-1" } });
+  h.handlers.get("message_end")({
+    message: {
+      ...first.model, role: "assistant", model: first.model.id, thinkingLevel: first.thinkingLevel,
+      stopReason: "toolUse", durationMs: 40, responseId: "gem-1",
+      usage: { input: 300, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 320 },
+    },
+  });
+
+  // Turn 2: signed Gemini read continuation stays on Gemini and seeds observed cacheRead.
+  await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
+  const signedReadMsgs = [
+    ...prompt.messages,
+    {
+      role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g1", name: "task_read", arguments: { path: "answer.cjs" }, thoughtSignature: "AAAA" }],
+    },
+    { role: "toolResult", toolName: "task_read", toolCallId: "g1", isError: false },
+  ];
+  const second = h.route({ ...prompt, reason: "continuation", previous: first, messages: signedReadMsgs });
+  assert.equal(second.model.provider, "google");
+  assert.equal(second.model.id, "gemini-3.5-flash-lite");
+  h.handlers.get("provider_stream_event")({ provider: "google", model: second.model.id, data: { responseId: "gem-2" } });
+  h.handlers.get("message_end")({
+    message: {
+      ...second.model, role: "assistant", model: second.model.id, thinkingLevel: second.thinkingLevel,
+      stopReason: "toolUse", durationMs: 35, responseId: "gem-2",
+      usage: { input: 200, output: 30, cacheRead: 900, cacheWrite: 0, totalTokens: 1130 },
+    },
+  });
+
+  // Turn 3: genuine failed test triggers failure_escalation and switches Gemini -> GPT with measured cache loss.
+  const failedTestMsgs = [
+    ...signedReadMsgs,
+    {
+      role: "assistant", provider: "google", model: "gemini-3.5-flash-lite", api: "google-generative-ai",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "g2", name: "task_test", arguments: { name: "unit" }, thoughtSignature: "BBBB" }],
+    },
+    {
+      role: "toolResult", toolName: "task_test", toolCallId: "g2", isError: true,
+      content: [{ type: "text", text: "Test failed (exit 1)." }],
+      details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1 } },
+    },
+  ];
+  const third = h.route({ ...prompt, reason: "continuation", previous: second, messages: failedTestMsgs });
+  assert.equal(third.model.provider, "openai-codex");
+  assert.equal(third.model.id, "gpt-6.2-sol");
+  h.complete(third, "stop", 200, undefined, 50);
+  h.handlers.get("agent_settled")({ aborted: false });
+
+  const calls = h.readTrace().filter((entry) => entry.type === "call");
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].policy.evidence.scope, "ordinary");
+  assert.ok(!calls[0].policy.rules.includes("unknown_scope_sensitive_floor"));
+  assert.equal(calls[1].switched, false);
+  assert.equal(calls[2].switched, true);
+  assert.equal(calls[2].switchReason, "switch_required_by_constraints");
+  assert.ok(calls[2].policy.rules.includes("failure_escalation"));
+  assert.ok(calls[2].probeEstimate.lostReadTokens > 0);
+  assert.equal(calls[2].probeEstimate.lostReadTokens, calls[2].probeEstimate.stay.tokens.cacheRead);
+  assert.ok(calls[2].probeEstimate.cacheLossUsd > 0);
+  const receipt = h.readTrace().find((entry) => entry.type === "task_receipt");
+  assert.equal(receipt.accountingComplete, true);
+  assert.equal(receipt.benchmarkMode, "Best");
+
+  // Sensitive root combined with verifiedScope: "ordinary" must still fail closed to sensitive_floor -> GPT.
+  const sensitive = harness(t, "weighted", {
+    hosted: true,
+    repository: true,
+    mode: "coding",
+    benchmarkMode: "Best",
+    overrides: tunedPolicy,
+    manifest: {
+      verifiedScope: "ordinary",
+      repository: { readRoots: ["payments"], editRoots: [] },
+      read: ["answer.cjs"],
+      edit: [],
+      tests: {},
+      deadlineMs: 10000,
+      maxTurns: 8,
+    },
+  });
+  const sensitiveFirst = sensitive.route(prompt);
+  assert.equal(sensitiveFirst.model.provider, "openai-codex");
+  sensitive.complete(sensitiveFirst);
+  sensitive.handlers.get("agent_settled")({ aborted: false });
 });
