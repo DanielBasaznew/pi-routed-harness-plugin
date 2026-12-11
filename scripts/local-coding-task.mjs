@@ -35,7 +35,7 @@ try {
   const invocation = spawnSync(process.execPath, [
     join(repo, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
     "--print", "--offline", "--agent-dir", agent, "--no-session", "--no-approve", "--no-mcp",
-    "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--tools", "task_read,task_edit,task_test",
+    "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--tools", "task_read,task_edit,task_test,task_list,task_search,task_patch",
     "--model", "routed-harness/coding", "--extension", join(repo, "src/index.ts"), "--extension", provider,
     "--", "Coding task\n\n" + prompt,
   ], {
