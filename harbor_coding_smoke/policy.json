@@ -1,0 +1,81 @@
+{
+  "version": "0.3.0",
+  "models": [
+    {
+      "provider": "fixture-frontier",
+      "id": "local",
+      "tier": "frontier"
+    },
+    {
+      "provider": "fixture-economy",
+      "id": "local",
+      "tier": "economy"
+    }
+  ],
+  "minimumTier": "economy",
+  "sensitive": {
+    "pathPrefixes": [
+      "payments",
+      "auth"
+    ],
+    "minimumTier": "frontier",
+    "minimumThinking": "medium"
+  },
+  "allowModelSwitches": true,
+  "taskCostCeilingUsd": 1,
+  "referenceCostCeilingUsd": null,
+  "latencyTargetMs": 10000,
+  "rateCards": [
+    {
+      "model": "fixture-economy/local",
+      "source": "Synthetic Harbor coding fixture rates",
+      "billingBasis": "operator_verified_usd",
+      "input": 1,
+      "output": 1,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "upperInput": 1,
+      "upperOutput": 1,
+      "cacheMode": "none",
+      "ttlMs": 0,
+      "outputTokens": 32
+    },
+    {
+      "model": "fixture-frontier/local",
+      "source": "Synthetic Harbor coding fixture rates",
+      "billingBasis": "operator_verified_usd",
+      "input": 2,
+      "output": 2,
+      "cacheRead": 0,
+      "cacheWrite": 0,
+      "upperInput": 2,
+      "upperOutput": 2,
+      "cacheMode": "none",
+      "ttlMs": 0,
+      "outputTokens": 32
+    }
+  ],
+  "latencyBaselines": [
+    {
+      "provider": "fixture-economy",
+      "id": "local",
+      "thinkingLevel": "low",
+      "estimatedMs": 10,
+      "samples": 1
+    },
+    {
+      "provider": "fixture-frontier",
+      "id": "local",
+      "thinkingLevel": "medium",
+      "estimatedMs": 10,
+      "samples": 1
+    },
+    {
+      "provider": "fixture-frontier",
+      "id": "local",
+      "thinkingLevel": "high",
+      "estimatedMs": 10,
+      "samples": 1
+    }
+  ]
+}

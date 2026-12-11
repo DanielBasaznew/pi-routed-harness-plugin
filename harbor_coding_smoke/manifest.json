@@ -1,0 +1,7 @@
+{
+  "read": ["answer.cjs", "check.cjs"],
+  "edit": ["answer.cjs"],
+  "tests": { "check": "check.cjs" },
+  "deadlineMs": 10000,
+  "maxTurns": 2
+}

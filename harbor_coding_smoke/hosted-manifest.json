@@ -1,0 +1,14 @@
+{
+  "read": [
+    "answer.cjs",
+    "check.cjs"
+  ],
+  "edit": [
+    "answer.cjs"
+  ],
+  "tests": {
+    "check": "check.cjs"
+  },
+  "deadlineMs": 60000,
+  "maxTurns": 4
+}
