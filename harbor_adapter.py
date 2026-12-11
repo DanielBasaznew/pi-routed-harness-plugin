@@ -249,7 +249,7 @@ class RoutedHarnessPi(Pi):
             super().build_cli_flags(),
             f"--agent-dir {self.agent_dir} --no-extensions --no-skills "
             "--no-prompt-templates --no-context-files --no-themes",
-            "--tools task_read,task_edit,task_test,task_list,task_search,task_patch --no-approve --no-mcp" if self.coding else "--tools read",
+            "--tools task_read,task_read_many,task_edit,task_test,task_test_output,task_list,task_search,task_patch,task_delegate --no-approve --no-mcp" if self.coding else "--tools read",
             "--offline" if self.coding and not self.hosted else "",
             f"--extension {STAGE}/src/index.ts",
             f"--extension {STAGE}/fixture.ts" if not self.hosted else "",
