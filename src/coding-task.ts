@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
@@ -14,6 +14,11 @@ import { classifyConfinedScope, validPath } from "./scope.ts";
 import { harborTestSeccomp } from "./harbor-test-seccomp.ts";
 
 const maxFileBytes = 64 * 1024;
+const maxBatchReads = 16;
+const maxBatchReadBytes = maxFileBytes;
+const maxTestDiagnosticChars = 1800;
+const maxTestOutputPageLines = 200;
+const maxTestFailureReports = 32;
 const maxSnapshotFileBytes = 2 * 1024 * 1024;
 const maxSnapshotBytes = 32 * 1024 * 1024;
 const maxEntries = 8192;
@@ -23,16 +28,29 @@ const protectedPart = /^(?:\.|.*(?:verif|secret|credential|token|password|privat
 const safePath = (path: unknown): path is string =>
   validPath(path) && path.length <= 1024 && !isAbsolute(path)
   && !path.split("/").some((part) => part.length > 255 || protectedPart.test(part));
-export const codingTools = ["task_read", "task_edit", "task_test", "task_list", "task_search", "task_patch"];
+export const codingTools = ["task_read", "task_read_many", "task_edit", "task_test", "task_test_output", "task_list", "task_search", "task_patch", "task_delegate"];
 export const localCodingApi = "routed-harness-local-coding";
+
+export type FailurePhase =
+  | "pre_edit_reproduction"
+  | "post_edit_repair_failure"
+  | "repeated_no_progress"
+  | "newly_introduced_regression"
+  | "environment_failure"
+  | "genuine_recovery";
 
 export type CodingToolFailureCategory = "policy_rejected" | "validation_error" | "execution_failed" | "runtime_limit";
 export type CodingToolOutcome = {
   category: CodingToolFailureCategory | "passed";
-  tool: "task_read" | "task_edit" | "task_list" | "task_search" | "task_patch" | "task_test";
+  tool: "task_read" | "task_read_many" | "task_edit" | "task_list" | "task_search" | "task_patch" | "task_test" | "task_test_output" | "task_delegate";
   executed: boolean;
   testName?: string;
   exitCode?: number | null;
+  failureId?: string;
+  workspaceRevision?: number;
+  failureFingerprint?: string;
+  failedTests?: readonly string[];
+  phase?: FailurePhase;
 };
 
 export class CodingToolError extends Error {
@@ -112,12 +130,122 @@ function pythonRuntime(root: string, runtime: PythonRuntime): PythonRuntime {
   return { executable, stdlib, packages, libraries };
 }
 
+type ReadRequest = { path: string; start?: number; end?: number };
+type FailureReport = { testName: string; exitCode: number; lines: string[] };
+
+export function summarizeTestFailure(failureId: string, testName: string, exitCode: number, output: string) {
+  const normalized = output.replace(/\r\n?/g, "\n").trimEnd();
+  const lines = normalized ? normalized.split("\n") : [];
+  const summary: { total?: number; passed?: number; failed?: number; skipped?: number } = {};
+  const failedTests: string[] = [];
+  const seenFailed = new Set<string>();
+  const addFailedTest = (label: string) => {
+    const trimmed = label.trim().slice(0, 160);
+    if (trimmed && !seenFailed.has(trimmed) && failedTests.length < 12) {
+      seenFailed.add(trimmed);
+      failedTests.push(trimmed);
+    }
+  };
+
+  const priority: string[] = [];
+  const fallback: string[] = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+
+    const tapCount = trimmed.match(/^#\s+(tests|pass|fail|skipped)\s+(\d+)$/);
+    if (tapCount) {
+      const value = Number.parseInt(tapCount[2]!, 10);
+      if (tapCount[1] === "tests") summary.total = value;
+      else if (tapCount[1] === "pass") summary.passed = value;
+      else if (tapCount[1] === "fail") summary.failed = value;
+      else if (tapCount[1] === "skipped") summary.skipped = value;
+    }
+    const pytestBanner = trimmed.match(/^=+\s*(.+?)\s+in\s+[\d.]+s\s*=+$/);
+    if (pytestBanner) {
+      for (const match of pytestBanner[1]!.matchAll(/(\d+)\s+(failed|passed|skipped|errors?)/g)) {
+        const value = Number.parseInt(match[1]!, 10);
+        const kind = match[2]!;
+        if (kind === "passed") summary.passed = value;
+        else if (kind === "skipped") summary.skipped = value;
+        else summary.failed = (summary.failed ?? 0) + value;
+      }
+    }
+    const unittestRan = trimmed.match(/^Ran\s+(\d+)\s+tests?\s+in\b/);
+    if (unittestRan) summary.total = Number.parseInt(unittestRan[1]!, 10);
+
+    const tapCross = trimmed.match(/^✖\s+(.+)$/);
+    if (tapCross) addFailedTest(tapCross[1]!);
+    const tapNotOk = trimmed.match(/^not ok \d+\s*-\s*(.+)$/);
+    if (tapNotOk) addFailedTest(tapNotOk[1]!);
+    const pyFail = trimmed.match(/^(?:FAILED|ERROR)\s+(.+)$/);
+    if (pyFail) addFailedTest(pyFail[1]!);
+    const unittestFail = trimmed.match(/^(?:FAIL|ERROR):\s+(.+)$/);
+    if (unittestFail) addFailedTest(unittestFail[1]!);
+
+    if (/^(?:ok \d+\b|TAP version\b|# Subtest:|---|\.\.\.|duration_ms:|#\s+(?:tests|pass|fail|cancelled|skipped|todo)\b)/.test(trimmed)) {
+      continue;
+    }
+    const clipped = line.length > 220 ? `${line.slice(0, 217)}...` : line;
+    if (/(?:AssertionError|Error:|FAILED|ERROR|Exception:|assert\b|Expected\b|Actual\b|strictEqual|deepStrictEqual|^[+\-!✖]|^E\s)/.test(clipped)) {
+      priority.push(clipped);
+    } else {
+      fallback.push(clipped);
+    }
+  }
+  const sourceExcerpts = priority.length ? priority : fallback;
+  const excerpts: string[] = [];
+  let excerptChars = 0;
+  for (const line of sourceExcerpts) {
+    if (excerpts.length >= 16 || excerptChars + line.length + 1 > 1100) break;
+    excerpts.push(line);
+    excerptChars += line.length + 1;
+  }
+  const sortedFailed = [...failedTests].sort();
+  const normalizedExcerpts = excerpts.map((line) => line.replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/g, "<dur>"));
+  const failureFingerprint = createHash("sha256")
+    .update(JSON.stringify({ testName, exitCode, summary, failedTests: sortedFailed, normalizedExcerpts }))
+    .digest("hex")
+    .slice(0, 16);
+  const compact = {
+    status: "execution_failed" as const,
+    testName,
+    exitCode,
+    failureId,
+    failureFingerprint,
+    totalLines: lines.length,
+    ...(Object.keys(summary).length ? { summary } : {}),
+    ...(failedTests.length ? { failedTests } : {}),
+    excerpts,
+    truncated: lines.length > excerpts.length || output.length > maxTestDiagnosticChars,
+    hint: `Call task_test_output with failureId "${failureId}" to inspect numbered output lines.`,
+  };
+  while (JSON.stringify(compact).length > maxTestDiagnosticChars && compact.excerpts.length > 1) {
+    compact.excerpts.pop();
+    compact.truncated = true;
+  }
+  return { compact, lines, failureFingerprint, failedTests };
+}
+
+type TrackedTestState = {
+  lastRevision: number;
+  lastFingerprint: string | null;
+  failedSubtests: Set<string>;
+  openFailure: boolean;
+};
+
 export class CodingTask {
   private readonly rootFd: number;
   private readonly deadline: number;
   private turns = 0;
+  private workspaceRevision = 0;
   private closed = false;
   private timer?: ReturnType<typeof setTimeout>;
+  private failureSequence = 0;
+  private readonly failureReports = new Map<string, FailureReport>();
+  private readonly passedTests = new Set<string>();
+  private readonly testStates = new Map<string, TrackedTestState>();
   readonly root: string;
   private readonly manifest: Manifest;
   private readonly testFilter: Buffer | undefined;
@@ -181,8 +309,17 @@ export class CodingTask {
     this.turns++;
   }
 
+  currentWorkspaceRevision(): number {
+    return this.workspaceRevision;
+  }
+
   snapshot() {
-    return { turns: this.turns, maxTurns: this.manifest.maxTurns, deadlineMs: this.manifest.deadlineMs };
+    return {
+      turns: this.turns,
+      maxTurns: this.manifest.maxTurns,
+      deadlineMs: this.manifest.deadlineMs,
+      workspaceRevision: this.workspaceRevision,
+    };
   }
 
   testNames(): string[] {
@@ -211,6 +348,7 @@ export class CodingTask {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer);
+    this.failureReports.clear();
     closeSync(this.rootFd);
   }
 
@@ -284,14 +422,64 @@ export class CodingTask {
     return result.value;
   }
 
+  private sliceTextLines(text: string, start?: number, end?: number) {
+    if ((start !== undefined && (!Number.isSafeInteger(start) || start < 1))
+      || (end !== undefined && (!Number.isSafeInteger(end) || end < (start ?? 1)))) throw new Error(denied);
+    const lines = text.split("\n");
+    const effectiveStart = start ?? 1;
+    const sliced = start === undefined && end === undefined ? lines : lines.slice(effectiveStart - 1, end);
+    return {
+      text: sliced.join("\n"),
+      start: effectiveStart,
+      end: Math.min(lines.length, end ?? lines.length),
+      totalLines: lines.length,
+    };
+  }
+
   read(path: string, start?: number, end?: number): string {
     return this.observed(() => {
-      if ((start !== undefined && (!Number.isSafeInteger(start) || start < 1))
-        || (end !== undefined && (!Number.isSafeInteger(end) || end < (start ?? 1)))) throw new Error(denied);
-      const text = this.text(path);
-      const value = start === undefined && end === undefined ? text : text.split("\n").slice((start ?? 1) - 1, end).join("\n");
+      const value = this.sliceTextLines(this.text(path), start, end).text;
       return { value, paths: [path] };
     });
+  }
+
+  readMany(requests: readonly ReadRequest[]) {
+    return this.observed(() => {
+      if (!Array.isArray(requests) || !requests.length || requests.length > maxBatchReads) {
+        throw new CodingToolError(
+          `Coding task file access denied: supply between 1 and ${maxBatchReads} read requests.`,
+          { category: "validation_error", tool: "task_read_many", executed: false },
+          null,
+        );
+      }
+      const checkedPaths: string[] = [];
+      for (const req of requests) {
+        if (!req || typeof req !== "object" || !this.permitted(req.path, "read")) throw new Error(denied);
+        if ((req.start !== undefined && (!Number.isSafeInteger(req.start) || req.start < 1))
+          || (req.end !== undefined && (!Number.isSafeInteger(req.end) || req.end < (req.start ?? 1)))) {
+          throw new Error(denied);
+        }
+        this.withTarget(req.path, (target) => {
+          const stat = lstatSync(target);
+          if (!stat.isFile() || stat.nlink !== 1) throw new Error(denied);
+        });
+        checkedPaths.push(req.path);
+      }
+      let totalBytes = 0;
+      const results = requests.map((req) => {
+        const sliced = this.sliceTextLines(this.text(req.path), req.start, req.end);
+        totalBytes += Buffer.byteLength(sliced.text);
+        if (totalBytes > maxBatchReadBytes) {
+          throw new CodingToolError(
+            `Coding task file access denied: batch read exceeds ${maxBatchReadBytes} bytes; supply narrower line ranges or fewer files.`,
+            { category: "validation_error", tool: "task_read_many", executed: false },
+            checkedPaths,
+          );
+        }
+        return { path: req.path, ...sliced };
+      });
+      return { paths: checkedPaths, value: results };
+    }, "task_read_many");
   }
 
   private text(path: string): string {
@@ -399,9 +587,11 @@ export class CodingTask {
         throw new CodingToolError(denied, { category: "validation_error", tool: "task_patch", executed: false }, null);
       }
       const checkedPaths: string[] = [];
+      const groups = new Map<string, { path: string; changes: Change[] }>();
       for (const change of changes) {
         if (!change || typeof change !== "object" || !this.permitted(change.path, "edit")) throw new Error(denied);
         // Verify each target resolves inside the workspace root before classifying batch mistakes as non-security validation errors.
+        let resolvedTarget = "";
         this.withTarget(change.path, (target) => {
           const stat = lstatSync(target, { throwIfNoEntry: false });
           if ("create" in change) {
@@ -409,37 +599,51 @@ export class CodingTask {
           } else if (!stat?.isFile()) {
             throw new Error(denied);
           }
+          resolvedTarget = target;
         });
         checkedPaths.push(change.path);
+        const existing = groups.get(resolvedTarget);
+        if (existing) existing.changes.push(change);
+        else groups.set(resolvedTarget, { path: change.path, changes: [change] });
       }
-      if (new Set(checkedPaths).size !== checkedPaths.length) {
-        throw new CodingToolError(
-          "Coding task file access denied: each path may appear at most once per task_patch call.",
-          { category: "validation_error", tool: "task_patch", executed: false },
-          checkedPaths,
-        );
-      }
-      const edits = changes.map((change) => {
-        if ("create" in change) {
-          if (typeof change.create !== "string") {
-            throw new CodingToolError(denied, { category: "validation_error", tool: "task_patch", executed: false }, checkedPaths);
+      const validationError = (message: string) =>
+        new CodingToolError(message, { category: "validation_error", tool: "task_patch", executed: false }, checkedPaths);
+      const edits = [...groups.values()].map(({ path, changes: fileChanges }) => {
+        if (fileChanges.some((change) => "create" in change)) {
+          if (fileChanges.length > 1) {
+            throw validationError("Coding task file access denied: cannot combine file creation with multiple edits for the same path.");
           }
-          return { path: change.path, text: change.create, createOnly: true };
+          const [creation] = fileChanges;
+          if (!creation || !("create" in creation) || typeof creation.create !== "string"
+            || "oldText" in creation || "newText" in creation) {
+            throw validationError(denied);
+          }
+          return { path, text: creation.create, createOnly: true };
         }
-        if (typeof change.oldText !== "string" || !change.oldText || typeof change.newText !== "string") {
-          throw new CodingToolError(denied, { category: "validation_error", tool: "task_patch", executed: false }, checkedPaths);
+        const original = this.text(path);
+        const spans = fileChanges.map((change) => {
+          if ("create" in change || typeof change.oldText !== "string" || !change.oldText || typeof change.newText !== "string") {
+            throw validationError(denied);
+          }
+          const start = original.indexOf(change.oldText);
+          if (start < 0 || original.indexOf(change.oldText, start + 1) !== -1) {
+            throw validationError("Coding task file access denied: oldText must match a single unique span in the target file.");
+          }
+          return { start, end: start + change.oldText.length, newText: change.newText };
+        }).sort((left, right) => left.start - right.start || left.end - right.end);
+        for (let index = 1; index < spans.length; index++) {
+          if (spans[index - 1]!.end > spans[index]!.start) {
+            throw validationError("Coding task file access denied: multiple edits to the same file must not overlap.");
+          }
         }
-        const original = this.text(change.path);
-        const start = original.indexOf(change.oldText);
-        if (start < 0 || original.indexOf(change.oldText, start + 1) !== -1) {
-          throw new CodingToolError(
-            "Coding task file access denied: oldText must match a single unique span in the target file.",
-            { category: "validation_error", tool: "task_patch", executed: false },
-            checkedPaths,
-          );
+        let cursor = 0;
+        let text = "";
+        for (const span of spans) {
+          text += original.slice(cursor, span.start) + span.newText;
+          cursor = span.end;
         }
-        return { path: change.path, text: original.slice(0, start) + change.newText + original.slice(start + change.oldText.length),
-          createOnly: false };
+        text += original.slice(cursor);
+        return { path, text, createOnly: false };
       });
       this.applyEdits(edits);
       return { value: undefined, paths: checkedPaths };
@@ -479,6 +683,7 @@ export class CodingTask {
         }
         record.applied = true;
       });
+      if (staged.length) this.workspaceRevision++;
     } catch (error) {
       for (const record of [...staged].reverse()) {
         if (record.applied) this.withTarget(record.path, (target) => {
@@ -498,6 +703,11 @@ export class CodingTask {
   }
 
   async test(name: string, signal?: AbortSignal): Promise<string> {
+    const { output } = await this.testWithOutcome(name, signal);
+    return output;
+  }
+
+  async testWithOutcome(name: string, signal?: AbortSignal): Promise<{ output: string; outcome: CodingToolOutcome }> {
     this.checkTime();
     if (!Object.hasOwn(this.manifest.tests, name)) {
       if (typeof name !== "string" || !/^[a-z0-9_-]+$/i.test(name)) this.observe(null);
@@ -586,14 +796,68 @@ export class CodingTask {
           // Launcher diagnostics can include host paths. Never retry without the sandbox.
           if (failed || code === null || diagnostics.startsWith("bwrap:")) {
             reject(new CodingToolError("Sandboxed test could not run or exceeded its time or output limit.", {
-              category: "runtime_limit", tool: "task_test", executed: false, testName: name, exitCode: code,
+              category: "runtime_limit",
+              tool: "task_test",
+              executed: false,
+              testName: name,
+              exitCode: code,
+              workspaceRevision: this.workspaceRevision,
+              phase: "environment_failure",
             }));
           } else if (code !== 0) {
-            reject(new CodingToolError(`Test failed (exit ${code}).\n${output}`, {
-              category: "execution_failed", tool: "task_test", executed: true, testName: name, exitCode: code,
+            const failureId = `test-${++this.failureSequence}`;
+            const { compact, lines, failureFingerprint, failedTests } = summarizeTestFailure(failureId, name, code, output);
+            const prev = this.testStates.get(name);
+            const wasPassed = this.passedTests.has(name);
+            const newSubtests = failedTests.filter((item) => !prev?.failedSubtests.has(item));
+            const phase: FailurePhase = this.workspaceRevision > 0 && (wasPassed || (prev?.openFailure && newSubtests.length > 0))
+              ? "newly_introduced_regression"
+              : prev?.openFailure && (prev.lastRevision === this.workspaceRevision || prev.lastFingerprint === failureFingerprint)
+                ? "repeated_no_progress"
+                : this.workspaceRevision === 0
+                  ? "pre_edit_reproduction"
+                  : "post_edit_repair_failure";
+            this.testStates.set(name, {
+              lastRevision: this.workspaceRevision,
+              lastFingerprint: failureFingerprint,
+              failedSubtests: new Set([...(prev?.failedSubtests ?? []), ...failedTests]),
+              openFailure: true,
+            });
+            if (this.failureReports.size >= maxTestFailureReports) {
+              const oldest = this.failureReports.keys().next().value;
+              if (oldest !== undefined) this.failureReports.delete(oldest);
+            }
+            this.failureReports.set(failureId, { testName: name, exitCode: code, lines });
+            const enriched = { ...compact, workspaceRevision: this.workspaceRevision, phase };
+            reject(new CodingToolError(`Test failed (exit ${code}).\n${JSON.stringify(enriched)}`, {
+              category: "execution_failed",
+              tool: "task_test",
+              executed: true,
+              testName: name,
+              exitCode: code,
+              failureId,
+              workspaceRevision: this.workspaceRevision,
+              failureFingerprint,
+              failedTests,
+              phase,
             }));
           } else {
-            resolve(output.trim() || "Test passed.");
+            const prev = this.testStates.get(name);
+            const phase: FailurePhase | undefined = prev?.openFailure ? "genuine_recovery" : undefined;
+            if (prev) prev.openFailure = false;
+            this.passedTests.add(name);
+            resolve({
+              output: output.trim() || "Test passed.",
+              outcome: {
+                category: "passed",
+                tool: "task_test",
+                executed: true,
+                testName: name,
+                exitCode: 0,
+                workspaceRevision: this.workspaceRevision,
+                ...(phase ? { phase } : {}),
+              },
+            });
           }
         });
         if (this.testFilter) {
@@ -605,6 +869,47 @@ export class CodingTask {
     } finally {
       rmSync(snapshot, { recursive: true, force: true });
     }
+  }
+
+  testOutput(failureId: string, start?: number, end?: number) {
+    this.checkTime();
+    if (typeof failureId !== "string" || !/^test-\d+$/.test(failureId)
+      || (start !== undefined && (!Number.isSafeInteger(start) || start < 1))
+      || (end !== undefined && (!Number.isSafeInteger(end) || end < (start ?? 1)))) {
+      throw new CodingToolError(
+        "Invalid test failure output request.",
+        { category: "validation_error", tool: "task_test_output", executed: false },
+      );
+    }
+    const report = this.failureReports.get(failureId);
+    if (!report) {
+      throw new CodingToolError(
+        `Unknown test failure ID: ${failureId}.`,
+        { category: "validation_error", tool: "task_test_output", executed: false, failureId },
+      );
+    }
+    const effectiveStart = start ?? 1;
+    const boundedEnd = Math.min(report.lines.length, end ?? report.lines.length, effectiveStart + maxTestOutputPageLines - 1);
+    const chosen: string[] = [];
+    let bytes = 0;
+    for (let index = effectiveStart - 1; index < boundedEnd; index += 1) {
+      const line = report.lines[index]!;
+      const lineBytes = Buffer.byteLength(line) + 1;
+      if (chosen.length > 0 && bytes + lineBytes > maxFileBytes) break;
+      chosen.push(line);
+      bytes += lineBytes;
+    }
+    const slicedEnd = chosen.length ? effectiveStart + chosen.length - 1 : effectiveStart - 1;
+    return {
+      failureId,
+      testName: report.testName,
+      exitCode: report.exitCode,
+      totalLines: report.lines.length,
+      startLine: effectiveStart,
+      endLine: slicedEnd,
+      truncated: slicedEnd < report.lines.length,
+      output: chosen.join("\n"),
+    };
   }
 }
 
@@ -621,10 +926,10 @@ export function installTaskTestTool(pi: ExtensionAPI, getTask: () => CodingTask,
     executionMode: "sequential",
     async execute(_id, { name }, signal) {
       try {
-        const output = await getTask().test(name, signal);
+        const { output, outcome } = await getTask().testWithOutcome(name, signal);
         return {
           content: [{ type: "text" as const, text: output }],
-          details: { outcome: { category: "passed", tool: "task_test", executed: true, testName: name, exitCode: 0 } satisfies CodingToolOutcome },
+          details: { outcome },
         };
       } catch (error) {
         if (error instanceof CodingToolError) {
@@ -644,15 +949,64 @@ export function installTaskTestTool(pi: ExtensionAPI, getTask: () => CodingTask,
 
 export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) {
   const result = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
+  const runOutcomeTool = (action: () => string) => {
+    try {
+      return result(action());
+    } catch (error) {
+      if (error instanceof CodingToolError) {
+        return {
+          content: [{ type: "text" as const, text: error.message }],
+          details: { outcome: error.outcome },
+          isError: true,
+        };
+      }
+      throw error;
+    }
+  };
   pi.registerTool({
     name: "task_read", label: "Read task file", description: "Read an allowlisted UTF-8 file or inclusive one-based line range.",
     parameters: Type.Object({ path: Type.String(), start: Type.Optional(Type.Integer()), end: Type.Optional(Type.Integer()) }),
     async execute(_id, { path, start, end }) { return result(getTask().read(path, start, end)); },
   });
   pi.registerTool({
+    name: "task_read_many",
+    label: "Read multiple task files",
+    description: `Read up to ${maxBatchReads} allowlisted UTF-8 files or inclusive one-based line ranges in one call.`,
+    parameters: Type.Object({
+      requests: Type.Array(Type.Object({
+        path: Type.String(),
+        start: Type.Optional(Type.Integer()),
+        end: Type.Optional(Type.Integer()),
+      }), { minItems: 1, maxItems: maxBatchReads }),
+    }),
+    async execute(_id, { requests }) {
+      return runOutcomeTool(() => JSON.stringify(getTask().readMany(requests)));
+    },
+  });
+  pi.registerTool({
     name: "task_edit", label: "Edit task file", description: "Replace or create an allowlisted workspace-relative file with UTF-8 text.",
     parameters: Type.Object({ path: Type.String(), text: Type.String() }), executionMode: "sequential",
-    async execute(_id, { path, text }) { getTask().edit(path, text); return result("File saved."); },
+    async execute(_id, { path, text }) {
+      const task = getTask();
+      task.edit(path, text);
+      return {
+        content: [{ type: "text" as const, text: "File saved." }],
+        details: { outcome: { category: "passed", tool: "task_edit", executed: true, workspaceRevision: task.currentWorkspaceRevision() } satisfies CodingToolOutcome },
+      };
+    },
+  });
+  pi.registerTool({
+    name: "task_test_output",
+    label: "Read test failure output",
+    description: "Inspect full or line-sliced output for a failed task_test call by failureId.",
+    parameters: Type.Object({
+      failureId: Type.String(),
+      start: Type.Optional(Type.Integer()),
+      end: Type.Optional(Type.Integer()),
+    }),
+    async execute(_id, { failureId, start, end }) {
+      return runOutcomeTool(() => JSON.stringify(getTask().testOutput(failureId, start, end)));
+    },
   });
   pi.registerTool({
     name: "task_list", label: "List task files", description: "List bounded readable workspace files under an optional path.",
@@ -665,7 +1019,7 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
     async execute(_id, { query, path }) { return result(JSON.stringify(getTask().search(query, path))); },
   });
   pi.registerTool({
-    name: "task_patch", label: "Patch task files", description: "Create files or replace unique exact text across multiple files (each path at most once per call).",
+    name: "task_patch", label: "Patch task files", description: "Create files or apply non-overlapping unique exact replacements across one or more files in one atomic call.",
     parameters: Type.Object({ changes: Type.Array(Type.Union([
       Type.Object({ path: Type.String(), create: Type.String() }),
       Type.Object({ path: Type.String(), oldText: Type.String(), newText: Type.String() }),
@@ -673,8 +1027,12 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
     executionMode: "sequential",
     async execute(_id, { changes }) {
       try {
-        getTask().patch(changes);
-        return result("Files patched.");
+        const task = getTask();
+        task.patch(changes);
+        return {
+          content: [{ type: "text" as const, text: "Files patched." }],
+          details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: task.currentWorkspaceRevision() } satisfies CodingToolOutcome },
+        };
       } catch (error) {
         if (error instanceof CodingToolError) {
           return {

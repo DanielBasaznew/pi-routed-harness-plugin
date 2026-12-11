@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { CodingTask, installCodingTools, installTaskTestTool } from "../src/coding-task.ts";
+import { CodingTask, installCodingTools, installTaskTestTool, summarizeTestFailure } from "../src/coding-task.ts";
 import { readLedgerJournal } from "../src/ledger-journal.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
@@ -317,15 +317,15 @@ test("coding tools expose approved test names and structured outcomes while pres
   assert.equal(injected.details.outcome.category, "policy_rejected");
   assert.equal(observations.at(-1), null);
 
-  // Duplicate path in task_patch is a validation_error observing valid paths, not an opaque scope failure.
-  const dupPatch = await registered.get("task_patch").execute("3", {
+  // Overlapping edits on the same path are a validation_error observing valid paths, not an opaque scope failure.
+  const overlapPatch = await registered.get("task_patch").execute("3", {
     changes: [
-      { path: "src/mod.cjs", oldText: "1", newText: "2" },
-      { path: "src/mod.cjs", oldText: ";", newText: ";" },
+      { path: "src/mod.cjs", oldText: "exports.value", newText: "exports.a" },
+      { path: "src/mod.cjs", oldText: "value = 1", newText: "value = 2" },
     ],
   });
-  assert.equal(dupPatch.isError, true);
-  assert.deepEqual(dupPatch.details.outcome, { category: "validation_error", tool: "task_patch", executed: false });
+  assert.equal(overlapPatch.isError, true);
+  assert.deepEqual(overlapPatch.details.outcome, { category: "validation_error", tool: "task_patch", executed: false });
   assert.deepEqual(observations.at(-1), ["src/mod.cjs", "src/mod.cjs"]);
 
   // Escape attempt via task_patch still fails closed and poisons scope to null.
@@ -340,11 +340,322 @@ test("coding tools expose approved test names and structured outcomes while pres
   const ok = await registered.get("task_test").execute("5", { name: "suite" });
   assert.equal(ok.isError, undefined);
   assert.deepEqual(ok.details.outcome, {
-    category: "passed", tool: "task_test", executed: true, testName: "suite", exitCode: 0,
+    category: "passed", tool: "task_test", executed: true, testName: "suite", exitCode: 0, workspaceRevision: 0,
   });
   const failed = await registered.get("task_test").execute("6", { name: "fail_case" });
   assert.equal(failed.isError, true);
   assert.equal(failed.details.outcome.category, "execution_failed");
   assert.equal(failed.details.outcome.executed, true);
   assert.equal(failed.details.outcome.testName, "fail_case");
+  assert.equal(failed.details.outcome.failureId, "test-1");
+});
+
+test("task_read_many enforces per-path security, batch size limits and scope propagation", async (t) => {
+  const { root, dir } = setup(t);
+  writeFileSync(join(dir, "secret2.txt"), "OUTSIDE");
+  const src = join(root, "src");
+  mkdirSync(src);
+  mkdirSync(join(src, "payments"));
+  writeFileSync(join(src, "a.js"), "a1\na2\na3\n");
+  writeFileSync(join(src, "b.js"), "b1\nb2\nb3\n");
+  writeFileSync(join(src, "payments/key.js"), "pay\n");
+  writeFileSync(join(src, "big.js"), "x".repeat(40000));
+  writeFileSync(join(src, "big2.js"), "y".repeat(40000));
+  writeFileSync(join(src, "secret_file.js"), "nope");
+  symlinkSync(join(dir, "secret2.txt"), join(src, "link.js"));
+
+  const observations = [];
+  const task = new CodingTask(root, {
+    verifiedScope: "ordinary",
+    read: [], edit: [],
+    repository: { readRoots: ["src"], editRoots: ["src"] },
+    tests: {},
+    deadlineMs: 6000, maxTurns: 6,
+  }, false, (paths) => observations.push(paths));
+  t.after(() => task.close());
+
+  const registered = new Map();
+  installCodingTools({ registerTool: (tool) => registered.set(tool.name, tool) }, () => task);
+  const readMany = registered.get("task_read_many");
+
+  // Happy path reads multiple files and inclusive line slices while updating scope.
+  const ok = await readMany.execute("1", {
+    requests: [
+      { path: "src/a.js", start: 2, end: 3 },
+      { path: "src/b.js", start: 1, end: 2 },
+    ],
+  });
+  assert.equal(ok.isError, undefined);
+  const parsed = JSON.parse(ok.content[0].text);
+  assert.deepEqual(parsed.map((item) => [item.path, item.text, item.start, item.end, item.totalLines]), [
+    ["src/a.js", "a2\na3", 2, 3, 4],
+    ["src/b.js", "b1\nb2", 1, 2, 4],
+  ]);
+  assert.deepEqual(observations.at(-1), ["src/a.js", "src/b.js"]);
+
+  // Oversized valid batch fails cleanly as validation_error without poisoning scope to null.
+  const tooBig = await readMany.execute("2", {
+    requests: [{ path: "src/big.js" }, { path: "src/big2.js" }],
+  });
+  assert.equal(tooBig.isError, true);
+  assert.equal(tooBig.details.outcome.category, "validation_error");
+  assert.deepEqual(observations.at(-1), ["src/big.js", "src/big2.js"]);
+
+  // Sensitive file inside batch propagates into observed paths so ScopeTracker marks sensitive.
+  const withSensitive = await readMany.execute("3", {
+    requests: [{ path: "src/a.js" }, { path: "src/payments/key.js" }],
+  });
+  assert.equal(withSensitive.isError, undefined);
+  assert.ok(observations.at(-1).includes("src/payments/key.js"));
+
+  // Any traversal, symlink, or protected path rejects the whole batch and marks scope null (unknown).
+  for (const badPath of ["../outside.txt", "src/link.js", "src/secret_file.js", "unlisted.js"]) {
+    const blocked = await readMany.execute("4", {
+      requests: [{ path: "src/a.js" }, { path: badPath }],
+    });
+    assert.equal(blocked.isError, true);
+    assert.equal(blocked.details.outcome.category, "policy_rejected");
+    assert.equal(observations.at(-1), null);
+    assert.equal(blocked.content[0].text.includes("a1"), false);
+  }
+});
+
+test("task_test returns compact structured failure summaries and task_test_output retrieves slices on demand", async (t) => {
+  const { root } = setup(t);
+  const src = join(root, "src");
+  mkdirSync(src);
+  const noisyLines = Array.from({ length: 60 }, (_, i) => `console.log("line-${i + 1}");`).join("\n");
+  writeFileSync(join(src, "verbose_fail.cjs"), `${noisyLines}\nconsole.error("AssertionError: expected 42 got 0");\nprocess.exit(1);\n`);
+  const task = new CodingTask(root, {
+    read: [], edit: [],
+    repository: { readRoots: ["src"], editRoots: [] },
+    tests: { verbose: "src/verbose_fail.cjs" },
+    deadlineMs: 6000, maxTurns: 6,
+  });
+  t.after(() => task.close());
+
+  const registered = new Map();
+  const mockPi = { registerTool: (tool) => registered.set(tool.name, tool) };
+  installCodingTools(mockPi, () => task);
+  installTaskTestTool(mockPi, () => task, task.testNames());
+
+  const failed = await registered.get("task_test").execute("1", { name: "verbose" });
+  assert.equal(failed.isError, true);
+  assert.equal(failed.details.outcome.category, "execution_failed");
+  const failureId = failed.details.outcome.failureId;
+  assert.match(failureId, /^test-\d+$/);
+  const payloadText = failed.content[0].text;
+  assert.ok(payloadText.length <= 1900);
+  const compact = JSON.parse(payloadText.split("\n").slice(1).join("\n"));
+  assert.equal(compact.failureId, failureId);
+  assert.equal(compact.testName, "verbose");
+  assert.ok(compact.totalLines >= 61);
+  assert.equal(compact.truncated, true);
+  assert.ok(compact.excerpts.some((line) => line.includes("AssertionError: expected 42 got 0")));
+
+  // On-demand retrieval returns exact bounded line slices and rejects unknown failure IDs.
+  const page = await registered.get("task_test_output").execute("2", { failureId, start: 58, end: 62 });
+  assert.equal(page.isError, undefined);
+  const parsedPage = JSON.parse(page.content[0].text);
+  assert.equal(parsedPage.startLine, 58);
+  assert.ok(parsedPage.output.includes("line-58"));
+  assert.ok(parsedPage.output.includes("AssertionError: expected 42 got 0"));
+
+  const missing = await registered.get("task_test_output").execute("3", { failureId: "test-999" });
+  assert.equal(missing.isError, true);
+  assert.equal(missing.details.outcome.category, "validation_error");
+
+  // Direct summarizer parses both TAP and pytest summaries cleanly.
+  const tap = summarizeTestFailure("test-10", "unit", 1, [
+    "TAP version 13",
+    "ok 1 - passing case",
+    "not ok 2 - split blackouts",
+    "# tests 4",
+    "# pass 1",
+    "# fail 3",
+    "✖ split blackouts",
+    "AssertionError: missing tail",
+  ].join("\n"));
+  assert.deepEqual(tap.compact.summary, { total: 4, passed: 1, failed: 3 });
+  assert.deepEqual(tap.compact.failedTests, ["split blackouts"]);
+
+  const py = summarizeTestFailure("test-11", "suite", 1, [
+    "FAILED tests/test_core.py::test_edge - assert 1 == 2",
+    "E   assert 1 == 2",
+    "=== 1 failed, 12 passed in 0.42s ===",
+  ].join("\n"));
+  assert.deepEqual(py.compact.summary, { failed: 1, passed: 12 });
+  assert.deepEqual(py.compact.failedTests, ["tests/test_core.py::test_edge - assert 1 == 2"]);
+});
+
+test("CodingTask tracks trusted workspace revisions, fingerprints and all failure phases", async (t) => {
+  const { root } = setup(t);
+  const src = join(root, "src");
+  mkdirSync(src);
+  writeFileSync(join(src, "logic.cjs"), "exports.add = (a, b) => a - b;\nexports.mul = (a, b) => a * b;\n");
+  writeFileSync(join(src, "primary.test.cjs"),
+    "const assert = require('node:assert/strict');\nconst { add } = require('./logic.cjs');\nassert.equal(add(2, 3), 5);\n");
+  writeFileSync(join(src, "secondary.test.cjs"),
+    "const assert = require('node:assert/strict');\nconst { mul } = require('./logic.cjs');\nassert.equal(mul(2, 3), 6);\n");
+  writeFileSync(join(src, "env.test.cjs"),
+    "console.log('hanging'); setInterval(() => {}, 50);\n");
+
+  const task = new CodingTask(root, {
+    read: [], edit: [],
+    repository: { readRoots: ["src"], editRoots: ["src"] },
+    tests: {
+      primary: "src/primary.test.cjs",
+      secondary: "src/secondary.test.cjs",
+      env: "src/env.test.cjs",
+    },
+    deadlineMs: 6000, maxTurns: 10,
+  });
+  t.after(() => task.close());
+
+  const registered = new Map();
+  const mockPi = { registerTool: (tool) => registered.set(tool.name, tool) };
+  installCodingTools(mockPi, () => task);
+  installTaskTestTool(mockPi, () => task, task.testNames());
+  const runTest = registered.get("task_test").execute;
+  const runPatch = registered.get("task_patch").execute;
+
+  // Failed patch must NOT increment trusted workspaceRevision.
+  assert.equal(task.currentWorkspaceRevision(), 0);
+  await runPatch("bad", { changes: [{ path: "src/logic.cjs", oldText: "nonexistent", newText: "x" }] });
+  assert.equal(task.currentWorkspaceRevision(), 0);
+
+  // Passing secondary before any failure establishes baseline pass for regression detection.
+  const secOk = await runTest("s0", { name: "secondary" });
+  assert.equal(secOk.details.outcome.phase, undefined);
+  assert.equal(secOk.details.outcome.workspaceRevision, 0);
+
+  // 1. Initial pre-edit failure -> pre_edit_reproduction at revision 0.
+  const repro = await runTest("r1", { name: "primary" });
+  assert.equal(repro.details.outcome.phase, "pre_edit_reproduction");
+  assert.equal(repro.details.outcome.workspaceRevision, 0);
+  assert.match(repro.details.outcome.failureFingerprint, /^[a-f0-9]{16}$/);
+
+  // 2. Re-running same failing test at same revision without edit -> repeated_no_progress with identical fingerprint.
+  const repeat = await runTest("r2", { name: "primary" });
+  assert.equal(repeat.details.outcome.phase, "repeated_no_progress");
+  assert.equal(repeat.details.outcome.workspaceRevision, 0);
+  assert.equal(repeat.details.outcome.failureFingerprint, repro.details.outcome.failureFingerprint);
+
+  // Valid edit increments trusted revision to 1, and breaking both functions triggers:
+  // 3. post_edit_repair_failure on modified bug (`primary`) with a new fingerprint.
+  // 4. newly_introduced_regression on previously passing `secondary`.
+  const patch1 = await runPatch("p1", {
+    changes: [{ path: "src/logic.cjs", oldText: "exports.add = (a, b) => a - b;\nexports.mul = (a, b) => a * b;", newText: "exports.add = (a, b) => a + b + 1;\nexports.mul = (a, b) => a + b;" }],
+  });
+  assert.equal(patch1.details.outcome.workspaceRevision, 1);
+  assert.equal(task.currentWorkspaceRevision(), 1);
+
+  const postFail = await runTest("r3", { name: "primary" });
+  assert.equal(postFail.details.outcome.phase, "post_edit_repair_failure");
+  assert.equal(postFail.details.outcome.workspaceRevision, 1);
+  assert.notEqual(postFail.details.outcome.failureFingerprint, repro.details.outcome.failureFingerprint);
+
+  const reg = await runTest("r4", { name: "secondary" });
+  assert.equal(reg.details.outcome.phase, "newly_introduced_regression");
+  assert.equal(reg.details.outcome.workspaceRevision, 1);
+
+  // 5. Genuine recovery after fixing both functions increments revision to 2.
+  const patch2 = await runPatch("p2", {
+    changes: [{ path: "src/logic.cjs", oldText: "exports.add = (a, b) => a + b + 1;\nexports.mul = (a, b) => a + b;", newText: "exports.add = (a, b) => a + b;\nexports.mul = (a, b) => a * b;" }],
+  });
+  assert.equal(patch2.details.outcome.workspaceRevision, 2);
+  const recPrimary = await runTest("r5", { name: "primary" });
+  assert.equal(recPrimary.details.outcome.phase, "genuine_recovery");
+  const recSecondary = await runTest("r6", { name: "secondary" });
+  assert.equal(recSecondary.details.outcome.phase, "genuine_recovery");
+
+  // 6. Runtime/sandbox limit emits environment_failure without modifying workspace revision.
+  const shortTask = new CodingTask(root, {
+    read: [], edit: [], repository: { readRoots: ["src"], editRoots: [] },
+    tests: { env: "src/env.test.cjs" }, deadlineMs: 120, maxTurns: 4,
+  });
+  t.after(() => shortTask.close());
+  const shortPi = new Map();
+  installTaskTestTool({ registerTool: (t) => shortPi.set(t.name, t) }, () => shortTask, shortTask.testNames());
+  const envRes = await shortPi.get("task_test").execute("e1", { name: "env" });
+  assert.equal(envRes.isError, true);
+  assert.equal(envRes.details.outcome.category, "runtime_limit");
+  assert.equal(envRes.details.outcome.phase, "environment_failure");
+});
+
+test("task_patch supports non-overlapping multi-hunk edits per file and rejects conflicting batches atomically", async (t) => {
+  const { root, dir } = setup(t);
+  writeFileSync(join(dir, "outside.txt"), "OUTSIDE\n");
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/first.cjs"), "const a = 1;\nconst b = 2;\nconst c = 3;\n");
+  writeFileSync(join(root, "src/second.cjs"), "exports.flag = false;\n");
+  const observed = [];
+  const task = new CodingTask(root, {
+    read: [], edit: [],
+    repository: { readRoots: ["src"], editRoots: ["src"] },
+    tests: { check: "src/first.cjs" }, deadlineMs: 6000, maxTurns: 10,
+  }, false, (paths) => observed.push(paths));
+  t.after(() => task.close());
+
+  const registered = new Map();
+  installCodingTools({ registerTool: (tool) => registered.set(tool.name, tool) }, () => task);
+  const runPatch = registered.get("task_patch").execute;
+
+  // Multiple non-overlapping edits on one file (including out-of-order and adjacent spans) + another file creation in one call.
+  const multiOk = await runPatch("p-multi", {
+    changes: [
+      { path: "src/first.cjs", oldText: "const c = 3;", newText: "const c = 30;" },
+      { path: "src/first.cjs", oldText: "const a = 1;\n", newText: "const a = 10;\n" },
+      { path: "src/first.cjs", oldText: "const b = 2;", newText: "const b = 20;" },
+      { path: "src/created.cjs", create: "exports.ok = true;\n" },
+    ],
+  });
+  assert.equal(multiOk.isError, undefined);
+  assert.equal(multiOk.details.outcome.workspaceRevision, 1);
+  assert.equal(task.currentWorkspaceRevision(), 1);
+  assert.equal(readFileSync(join(root, "src/first.cjs"), "utf8"), "const a = 10;\nconst b = 20;\nconst c = 30;\n");
+  assert.equal(readFileSync(join(root, "src/created.cjs"), "utf8"), "exports.ok = true;\n");
+
+  // Overlapping, identical-span, missing-span across files, and create+edit conflicts all fail atomically without mutation.
+  const badBatches = [
+    [
+      { path: "src/first.cjs", oldText: "const a = 10;\nconst b", newText: "const a = 99;" },
+      { path: "src/first.cjs", oldText: "const b = 20;", newText: "const b = 99;" },
+    ],
+    [
+      { path: "src/first.cjs", oldText: "const b = 20;", newText: "const b = 21;" },
+      { path: "src/first.cjs", oldText: "const b = 20;", newText: "const b = 22;" },
+    ],
+    [
+      { path: "src/second.cjs", oldText: "false", newText: "true" },
+      { path: "src/first.cjs", oldText: "does_not_exist", newText: "nope" },
+    ],
+    [
+      { path: "src/created.cjs", create: "overwrite" },
+      { path: "src/created.cjs", oldText: "true", newText: "false" },
+    ],
+  ];
+  for (const [index, changes] of badBatches.entries()) {
+    const failed = await runPatch(`p-bad-${index}`, { changes });
+    assert.equal(failed.isError, true);
+    assert.deepEqual(failed.details.outcome, { category: "validation_error", tool: "task_patch", executed: false });
+    assert.equal(task.currentWorkspaceRevision(), 1);
+    assert.equal(readFileSync(join(root, "src/first.cjs"), "utf8"), "const a = 10;\nconst b = 20;\nconst c = 30;\n");
+    assert.equal(readFileSync(join(root, "src/second.cjs"), "utf8"), "exports.flag = false;\n");
+    assert.equal(readFileSync(join(root, "src/created.cjs"), "utf8"), "exports.ok = true;\n");
+  }
+
+  // Unauthorized target mixed with valid edits poisons scope to null and leaves all files untouched.
+  const mixedEscape = await runPatch("p-escape", {
+    changes: [
+      { path: "src/second.cjs", oldText: "false", newText: "true" },
+      { path: "../outside.txt", oldText: "OUTSIDE", newText: "PWNED" },
+    ],
+  });
+  assert.equal(mixedEscape.isError, true);
+  assert.equal(mixedEscape.details.outcome.category, "policy_rejected");
+  assert.equal(observed.at(-1), null);
+  assert.equal(task.currentWorkspaceRevision(), 1);
+  assert.equal(readFileSync(join(root, "src/second.cjs"), "utf8"), "exports.flag = false;\n");
+  assert.equal(readFileSync(join(dir, "outside.txt"), "utf8"), "OUTSIDE\n");
 });
