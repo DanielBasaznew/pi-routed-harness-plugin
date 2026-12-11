@@ -15,7 +15,10 @@ from harbor.models.task.task import Task
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from benchmark_config import MODES, PROFILE, PROVIDER_HOSTS, TASK_ID, benchmark_overlay, normalize_task_config, read_manifest, read_policy
+from benchmark_config import (
+    MODES, PROFILE, PROVIDER_HOSTS, TASK_ID, benchmark_overlay, code_revision_snapshot, normalize_task_config,
+    read_manifest, read_policy,
+)
 from benchmark_results import write_summary
 from harbor_credentials import staged_private_auth
 
@@ -107,6 +110,68 @@ def stage_tasks(ids, tasks, manifests, staged):
             raise ValueError(f"Harbor task name must match the materialized task ID: {task}")
 
 
+def persist_provenance(jobs: Path, mode: str, source_policy: Path, frozen_policy: Path,
+                       frozen_manifests: Path, stages: Path, ids, root: Path = ROOT) -> dict:
+    """Persist exact frozen policy/config bytes, SHA-256 digests, and recoverable code revision into jobs/."""
+    def digest(path: Path) -> str:
+        return sha256(path.read_bytes()).hexdigest()
+
+    prov_dir = jobs / "provenance"
+    manifests_out = prov_dir / "manifests"
+    configs_out = prov_dir / "task-configs"
+    manifests_out.mkdir(parents=True, exist_ok=True)
+    configs_out.mkdir(parents=True, exist_ok=True)
+
+    shutil.copyfile(frozen_policy, prov_dir / "policy.json")
+    os.chmod(prov_dir / "policy.json", 0o600)
+    shutil.copyfile(source_policy, prov_dir / "source-policy.json")
+    os.chmod(prov_dir / "source-policy.json", 0o600)
+    shutil.copyfile(PROFILE, prov_dir / "seccomp.json")
+    os.chmod(prov_dir / "seccomp.json", 0o600)
+
+    manifest_files = {}
+    config_files = {}
+    for task in ids:
+        src_manifest = frozen_manifests / f"{task}.json"
+        dst_manifest = manifests_out / f"{task}.json"
+        shutil.copyfile(src_manifest, dst_manifest)
+        os.chmod(dst_manifest, 0o600)
+        manifest_files[task] = f"provenance/manifests/{task}.json"
+
+        src_cfg = stages / task / "task.toml"
+        dst_cfg = configs_out / f"{task}.toml"
+        shutil.copyfile(src_cfg, dst_cfg)
+        os.chmod(dst_cfg, 0o600)
+        config_files[task] = f"provenance/task-configs/{task}.toml"
+
+    try:
+        policy_ref = source_policy.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        policy_ref = str(source_policy)
+
+    plan = {
+        "mode": mode,
+        "policySha256": digest(frozen_policy),
+        "sourcePolicySha256": digest(source_policy),
+        "sourcePolicyPath": policy_ref,
+        "dockerSeccompSha256": digest(PROFILE),
+        "manifests": {task: digest(frozen_manifests / f"{task}.json") for task in ids},
+        "taskConfigs": {task: digest(stages / task / "task.toml") for task in ids},
+        "codeRevision": code_revision_snapshot(root),
+        "provenanceFiles": {
+            "policy": "provenance/policy.json",
+            "sourcePolicy": "provenance/source-policy.json",
+            "seccomp": "provenance/seccomp.json",
+            "manifests": manifest_files,
+            "taskConfigs": config_files,
+        },
+    }
+    plan_path = jobs / "benchmark-plan.json"
+    plan_path.write_text(json.dumps(plan, indent=2) + "\n")
+    os.chmod(plan_path, 0o600)
+    return plan
+
+
 def command_for(harbor, stages, manifests, policy, overlay, jobs, mode, credentials=None):
     command = [str(harbor), "run", "--path", str(stages), "--agent", "harbor_adapter:RoutedHarnessPi",
                "--model", "routed-harness/coding", "--extra-docker-compose", str(overlay),
@@ -148,8 +213,6 @@ def main():
     harbor = ROOT / ".venv/bin/harbor"
     if not harbor.is_file() or not (ROOT / "node_modules").is_dir():
         raise ValueError("Install the locked Pi dependencies and Harbor 0.28.0 first.")
-    def digest(path):
-        return sha256(path.read_bytes()).hexdigest()
 
     harbor_env = harbor_subprocess_env()
     verify_docker_access(harbor_env)
@@ -171,11 +234,7 @@ def main():
             overlay = directory / "security.yaml"
             overlay.write_text(yaml.safe_dump(benchmark_overlay()))
             jobs.mkdir(mode=0o700)
-            (jobs / "benchmark-plan.json").write_text(json.dumps({
-                "mode": args.mode, "policySha256": digest(frozen_policy), "dockerSeccompSha256": digest(PROFILE),
-                "manifests": {task: digest(frozen_manifests / f"{task}.json") for task in ids},
-                "taskConfigs": {task: digest(stages / task / "task.toml") for task in ids},
-            }, indent=2) + "\n")
+            persist_provenance(jobs, args.mode, policy, frozen_policy, frozen_manifests, stages, ids, root=ROOT)
             status = subprocess.run(command_for(harbor, stages, frozen_manifests, frozen_policy, overlay, jobs, args.mode,
                                                 credentials), cwd=ROOT,
                                     env=harbor_env,

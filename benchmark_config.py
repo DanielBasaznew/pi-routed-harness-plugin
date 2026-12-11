@@ -1,8 +1,10 @@
 """Trusted operator configuration for the three confined Harbor benchmark modes."""
 
+from hashlib import sha256
 import json
 import math
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -92,3 +94,42 @@ def normalize_task_config(config_path, manifest):
     elif config.agent.timeout_sec < manifest["deadlineMs"] / 1000:
         raise ValueError("The manifest deadline must fit within Harbor's task agent timeout.")
     return config.model_dump_toml()
+
+
+def code_revision_snapshot(root: Path | None = None) -> dict:
+    """Record recoverable Git HEAD/dirty status and SHA-256 hashes of harness runtime files."""
+    repo = (root or ROOT).resolve()
+    git_head = "unavailable"
+    git_dirty: bool | None = None
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, timeout=5)
+        if head.returncode == 0 and head.stdout.strip():
+            git_head = head.stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, timeout=5)
+        if dirty.returncode == 0:
+            git_dirty = bool(dirty.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    tracked = [
+        repo / "benchmark_config.py",
+        repo / "benchmark_results.py",
+        repo / "harbor_adapter.py",
+        repo / "harbor_credentials.py",
+        repo / "scripts/harbor-benchmark.py",
+        *sorted((repo / "src").glob("*.ts")),
+    ]
+    files = {}
+    summary_hash = sha256()
+    for path in tracked:
+        if path.is_file():
+            rel = path.relative_to(repo).as_posix()
+            digest = sha256(path.read_bytes()).hexdigest()
+            files[rel] = digest
+            summary_hash.update(f"{rel}:{digest}\n".encode("utf-8"))
+    return {
+        "gitHead": git_head,
+        "gitDirty": git_dirty,
+        "runtimeSha256": summary_hash.hexdigest() if files else "unavailable",
+        "files": files,
+    }
