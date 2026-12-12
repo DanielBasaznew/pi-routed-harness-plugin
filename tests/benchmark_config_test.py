@@ -479,3 +479,64 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
             "314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8",
         )
         self.assertTrue((root / "evidence/PROVENANCE.md").is_file())
+
+    async def test_engine_selection_and_scoped_classifier_network_controls(self):
+        staged = self.make_task()
+        jev_policy = Path(__file__).resolve().parents[1] / "benchmark-jev-policy.json"
+        policy_obj = launcher.read_policy(jev_policy)
+        self.assertEqual(policy_obj["classifier"]["provider"], "opencode")
+        self.assertEqual(policy_obj["classifier"]["id"], "jev-1.13-free")
+        self.assertTrue(policy_obj["classifier"]["strict"])
+        self.assertEqual(policy_obj["classifier"]["rateCard"]["input"], 0)
+        self.assertEqual(policy_obj["classifier"]["rateCard"]["output"], 0)
+
+        for engine in ("rules", "weighted", "jev"):
+            cmd = launcher.command_for(
+                "harbor", staged.parent, self.manifests, jev_policy, self.overlay,
+                self.root / "jobs", "Best", engine=engine,
+            )
+            hosts = [cmd[i + 1] for i, w in enumerate(cmd) if w == "--allow-agent-host"]
+            self.assertEqual(hosts, list(PROVIDER_HOSTS))
+            adapter = RoutedHarnessPi(
+                logs_dir=self.root, model_name=CODING_MODEL,
+                benchmark_mode="Best", benchmark_manifests=str(self.manifests),
+                benchmark_policy=str(jev_policy), credential_file="/tmp/mock-auth.json",
+                engine=engine,
+            )
+            self.assertEqual(adapter.model_connection.env["ROUTED_HARNESS_ENGINE"], engine)
+
+        cmd_cls = launcher.command_for(
+            "harbor", staged.parent, self.manifests, jev_policy, self.overlay,
+            self.root / "jobs", "Best", engine="jev", classifier_provider="opencode",
+        )
+        cls_hosts = [cmd_cls[i + 1] for i, w in enumerate(cmd_cls) if w == "--allow-agent-host"]
+        self.assertEqual(cls_hosts, [*PROVIDER_HOSTS, "opencode.ai"])
+
+        for bad_kwargs in (
+            {"engine": "weighted", "classifier_provider": "opencode"},
+            {"engine": "jev", "classifier_provider": "typesafe"},
+        ):
+            with self.assertRaises(ValueError):
+                RoutedHarnessPi(
+                    logs_dir=self.root, model_name=CODING_MODEL,
+                    benchmark_mode="Best", benchmark_manifests=str(self.manifests),
+                    benchmark_policy=str(jev_policy), credential_file="/tmp/mock-auth.json",
+                    **bad_kwargs,
+                )
+
+        environment = Mock(spec=DockerEnvironment)
+        environment.environment_dir = staged / "environment"
+        environment.extra_docker_compose_paths = [self.overlay]
+        environment._mounts = [{"target": "/logs/artifacts"}]
+        environment.network_policy = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=list(PROVIDER_HOSTS))
+        adapter_cls = RoutedHarnessPi(
+            logs_dir=self.root, model_name=CODING_MODEL,
+            benchmark_mode="Best", benchmark_manifests=str(self.manifests),
+            benchmark_policy=str(jev_policy), credential_file="/tmp/mock-auth.json",
+            engine="jev", classifier_provider="opencode",
+        )
+        self.assertEqual(adapter_cls.model_connection.env["ROUTED_HARNESS_JEV_MODEL"], "jev-1.13-free")
+        adapter_cls.exec_as_root = AsyncMock()
+        adapter_cls._upload_readable_file = AsyncMock()
+        with self.assertRaisesRegex(ValueError, "allowlist"):
+            await adapter_cls.run("Synthetic benchmark repair", environment, Mock())

@@ -15,8 +15,14 @@ from subprocess import check_output
 
 
 _AUTH_ERROR = "Provide a private Pi auth file with Google API key and unexpired OpenAI Codex OAuth credentials."
+_CLASSIFIER_AUTH_ERROR = "Provide a private Pi auth entry or environment variable for the requested Jev classifier provider."
 _LITERAL = re.compile(r"[A-Za-z0-9_.=+/-]+")
 SYNTHETIC_PREFIX = "routed_harbor_fake_"
+CLASSIFIER_PROVIDERS = {
+    "opencode": ("OPENCODE_API_KEY", "Existing OpenCode API key (hidden): "),
+    "typesafe": ("TYPESAFE_API_KEY", "Existing TypeSafe API key (hidden): "),
+    "openrouter": ("OPENROUTER_API_KEY", "Existing OpenRouter API key (hidden): "),
+}
 
 
 def read_private_auth(source: Path) -> dict:
@@ -38,9 +44,11 @@ def read_private_auth(source: Path) -> dict:
         raise ValueError(_AUTH_ERROR) from None
 
 
-def auth_document(source: Path | None) -> dict:
+def auth_document(source: Path | None, classifier_provider: str | None = None) -> dict:
+    if classifier_provider is not None and classifier_provider not in CLASSIFIER_PROVIDERS:
+        raise ValueError(_CLASSIFIER_AUTH_ERROR)
     if source is None:
-        return {
+        doc = {
             "google": {"type": "api_key", "key": SYNTHETIC_PREFIX + "google"},
             "openai-codex": {
                 "type": "oauth",
@@ -50,6 +58,9 @@ def auth_document(source: Path | None) -> dict:
                 "expires": int(time.time() * 1000) + 3_600_000,
             },
         }
+        if classifier_provider is not None:
+            doc[classifier_provider] = {"type": "api_key", "key": SYNTHETIC_PREFIX + classifier_provider}
+        return doc
     try:
         data = read_private_auth(source)
 
@@ -63,21 +74,35 @@ def auth_document(source: Path | None) -> dict:
         expires = codex["expires"]
         if type(expires) is not int or expires <= time.time() * 1000 + 120_000:
             raise ValueError
-        return {
+        result = {
             "google": {"type": "api_key", "key": google["key"]},
             "openai-codex": {key: codex[key] for key in ("type", "access", "refresh", "accountId", "expires")},
         }
-    except (OSError, KeyError, ValueError, TypeError):
+        if classifier_provider is not None:
+            entry = data.get(classifier_provider)
+            if not isinstance(entry, dict) or entry.get("type") != "api_key":
+                raise ValueError(_CLASSIFIER_AUTH_ERROR)
+            key = entry.get("key")
+            if not isinstance(key, str) or not _LITERAL.fullmatch(key):
+                raise ValueError(_CLASSIFIER_AUTH_ERROR)
+            result[classifier_provider] = {"type": "api_key", "key": key}
+        return result
+    except (OSError, KeyError, ValueError, TypeError) as error:
+        if str(error) == _CLASSIFIER_AUTH_ERROR:
+            raise
         raise ValueError(_AUTH_ERROR) from None
 
 
 @contextmanager
-def staged_private_auth(credential_file: Path | None = None, *, root: Path | None = None, prefix: str = "routed-auth-"):
+def staged_private_auth(credential_file: Path | None = None, *, root: Path | None = None,
+                        prefix: str = "routed-auth-", classifier_provider: str | None = None):
+    if classifier_provider is not None and classifier_provider not in CLASSIFIER_PROVIDERS:
+        raise ValueError(_CLASSIFIER_AUTH_ERROR)
     if credential_file is not None:
         resolved = credential_file.resolve()
         if root is not None and resolved.is_relative_to(root.resolve()):
             raise ValueError("Supply a private credential file outside the checkout.")
-        auth_document(resolved)
+        auth_document(resolved, classifier_provider=classifier_provider)
         yield resolved
         return
     if not sys.stdin.isatty():
@@ -99,17 +124,37 @@ def staged_private_auth(credential_file: Path | None = None, *, root: Path | Non
                 key = getpass.getpass("Existing Gemini API key (hidden): ")
             except getpass.GetPassWarning:
                 raise ValueError("A private terminal is required for hidden credential entry.") from None
+    classifier_entry = None
+    if classifier_provider is not None:
+        env_var, prompt_text = CLASSIFIER_PROVIDERS[classifier_provider]
+        classifier_key = os.environ.get(env_var)
+        existing_cls = existing.get(classifier_provider) or {}
+        if not classifier_key and existing_cls.get("type") == "api_key":
+            literal = existing_cls.get("key")
+            if isinstance(literal, str) and not literal.startswith(("!", "$")):
+                classifier_key = literal
+        if not classifier_key:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                try:
+                    classifier_key = getpass.getpass(prompt_text)
+                except getpass.GetPassWarning:
+                    raise ValueError("A private terminal is required for hidden credential entry.") from None
+        classifier_entry = {"type": "api_key", "key": classifier_key}
     with tempfile.TemporaryDirectory(prefix=prefix, dir="/dev/shm") as directory:
         private_auth = Path(directory) / "auth.json"
         fd = os.open(private_auth, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump({"google": {"type": "api_key", "key": key},
-                       "openai-codex": existing.get("openai-codex")}, file)
-        auth_document(private_auth)
+            payload = {"google": {"type": "api_key", "key": key},
+                       "openai-codex": existing.get("openai-codex")}
+            if classifier_provider is not None and classifier_entry is not None:
+                payload[classifier_provider] = classifier_entry
+            json.dump(payload, file)
+        auth_document(private_auth, classifier_provider=classifier_provider)
         yield private_auth
 
 
-async def upload_auth(environment, source: Path | None, target: str):
+async def upload_auth(environment, source: Path | None, target: str, classifier_provider: str | None = None):
     # Docker receives the file via its upload channel, never argv, env, or command output.
     if check_output(["stat", "-f", "-c", "%T", "/dev/shm"], text=True).strip() != "tmpfs":
         raise RuntimeError("Credential staging requires host tmpfs.")
@@ -117,5 +162,5 @@ async def upload_auth(environment, source: Path | None, target: str):
         path = Path(temp) / "auth.json"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(auth_document(source), file)
+            json.dump(auth_document(source, classifier_provider=classifier_provider), file)
         await environment.upload_file(path, target)

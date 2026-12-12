@@ -16,8 +16,8 @@ from harbor.models.task.task import Task
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from benchmark_config import (
-    MODES, PROFILE, PROVIDER_HOSTS, TASK_ID, benchmark_overlay, code_revision_snapshot, normalize_task_config,
-    read_manifest, read_policy,
+    CLASSIFIER_HOSTS, ENGINES, MODES, PROFILE, TASK_ID, allowed_hosts, benchmark_overlay, code_revision_snapshot,
+    normalize_task_config, read_manifest, read_policy,
 )
 from benchmark_results import write_summary
 from harbor_credentials import staged_private_auth
@@ -111,7 +111,8 @@ def stage_tasks(ids, tasks, manifests, staged):
 
 
 def persist_provenance(jobs: Path, mode: str, source_policy: Path, frozen_policy: Path,
-                       frozen_manifests: Path, stages: Path, ids, root: Path = ROOT) -> dict:
+                       frozen_manifests: Path, stages: Path, ids, root: Path = ROOT,
+                       engine: str = "weighted", classifier_provider: str | None = None) -> dict:
     """Persist exact frozen policy/config bytes, SHA-256 digests, and recoverable code revision into jobs/."""
     def digest(path: Path) -> str:
         return sha256(path.read_bytes()).hexdigest()
@@ -151,6 +152,8 @@ def persist_provenance(jobs: Path, mode: str, source_policy: Path, frozen_policy
 
     plan = {
         "mode": mode,
+        "engine": engine,
+        "classifierProvider": classifier_provider,
         "policySha256": digest(frozen_policy),
         "sourcePolicySha256": digest(source_policy),
         "sourcePolicyPath": policy_ref,
@@ -172,14 +175,18 @@ def persist_provenance(jobs: Path, mode: str, source_policy: Path, frozen_policy
     return plan
 
 
-def command_for(harbor, stages, manifests, policy, overlay, jobs, mode, credentials=None):
+def command_for(harbor, stages, manifests, policy, overlay, jobs, mode, credentials=None,
+                engine="weighted", classifier_provider=None):
     command = [str(harbor), "run", "--path", str(stages), "--agent", "harbor_adapter:RoutedHarnessPi",
                "--model", "routed-harness/coding", "--extra-docker-compose", str(overlay),
                "--ak", f"benchmark_mode={mode}", "--ak", f"benchmark_manifests={manifests}",
-               "--ak", f"benchmark_policy={policy}", "--n-concurrent", "1", "--n-samples", "1", "--max-retries", "0",
+               "--ak", f"benchmark_policy={policy}", "--ak", f"engine={engine}",
+               "--n-concurrent", "1", "--n-samples", "1", "--max-retries", "0",
                "--skip-credential-checks",
                "--jobs-dir", str(jobs)]
-    for host in PROVIDER_HOSTS:
+    if classifier_provider:
+        command.extend(["--ak", f"classifier_provider={classifier_provider}"])
+    for host in allowed_hosts(engine, classifier_provider):
         command.extend(["--allow-agent-host", host])
     if credentials:
         command.extend(["--ak", f"credential_file={credentials}"])
@@ -189,6 +196,9 @@ def command_for(harbor, stages, manifests, policy, overlay, jobs, mode, credenti
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", required=True, choices=MODES)
+    parser.add_argument("--engine", default="weighted", choices=ENGINES, help="Routing engine (rules, weighted, or jev)")
+    parser.add_argument("--classifier-provider", choices=tuple(CLASSIFIER_HOSTS), default=None,
+                        help="Optional classifier provider for engine=jev (stages credential and scoped host)")
     parser.add_argument("--ids", required=True, type=Path)
     parser.add_argument("--tasks", required=True, type=Path, help="Materialized Harbor task directories")
     parser.add_argument("--manifests", required=True, type=Path, help="Operator manifests named TASK_ID.json")
@@ -197,17 +207,26 @@ def main():
     parser.add_argument("--credential-file", type=Path, help="Optional private 0600 Pi auth file outside the checkout")
     parser.add_argument("--execute", action="store_true", help="Explicitly authorize hosted benchmark dispatch")
     args = parser.parse_args()
+    if args.classifier_provider and args.engine != "jev":
+        parser.error("--classifier-provider requires --engine jev.")
     if not args.execute and args.credential_file:
         parser.error("Credential files are used only with --execute.")
     ids = selected_ids(args.ids)
     manifests, policy = args.manifests.resolve(), args.policy.resolve()
     policy_data = read_policy(policy)
+    cls_provider = (policy_data.get("classifier") or {}).get("provider")
+    if args.classifier_provider and cls_provider and cls_provider != args.classifier_provider:
+        parser.error(f"--classifier-provider {args.classifier_provider} conflicts with policy classifier {cls_provider}.")
     jobs = args.jobs_dir.resolve()
     if not args.execute:
         for task in ids:
             manifest = read_manifest(manifests / f"{task}.json")
             normalize_task_config(task_source(args.tasks.resolve(), task) / "task.toml", manifest)
-        print(json.dumps({"mode": args.mode, "tasks": len(ids), "hosted": False}))
+        print(json.dumps({
+            "mode": args.mode, "engine": args.engine,
+            "classifierProvider": args.classifier_provider,
+            "tasks": len(ids), "hosted": False,
+        }))
         return 0
 
     harbor = ROOT / ".venv/bin/harbor"
@@ -217,7 +236,8 @@ def main():
     harbor_env = harbor_subprocess_env()
     verify_docker_access(harbor_env)
 
-    with staged_private_auth(args.credential_file, root=ROOT, prefix="routed-benchmark-auth-") as credentials:
+    with staged_private_auth(args.credential_file, root=ROOT, prefix="routed-benchmark-auth-",
+                             classifier_provider=args.classifier_provider) as credentials:
         with tempfile.TemporaryDirectory(prefix="routed-benchmark-") as work:
             directory = Path(work)
             stages = directory / "tasks"
@@ -234,9 +254,11 @@ def main():
             overlay = directory / "security.yaml"
             overlay.write_text(yaml.safe_dump(benchmark_overlay()))
             jobs.mkdir(mode=0o700)
-            persist_provenance(jobs, args.mode, policy, frozen_policy, frozen_manifests, stages, ids, root=ROOT)
+            persist_provenance(jobs, args.mode, policy, frozen_policy, frozen_manifests, stages, ids, root=ROOT,
+                               engine=args.engine, classifier_provider=args.classifier_provider)
             status = subprocess.run(command_for(harbor, stages, frozen_manifests, frozen_policy, overlay, jobs, args.mode,
-                                                credentials), cwd=ROOT,
+                                                credentials, engine=args.engine,
+                                                classifier_provider=args.classifier_provider), cwd=ROOT,
                                     env=harbor_env,
                                     stdin=subprocess.DEVNULL).returncode
     summary, complete = write_summary(jobs, ids, args.mode)

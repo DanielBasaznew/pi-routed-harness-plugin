@@ -58,3 +58,28 @@ class CredentialsTest(unittest.TestCase):
                 self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(set(json.loads(staged.read_text())), {"google", "openai-codex"})
             self.assertFalse(staged.exists())
+
+    def test_optional_classifier_provider_is_isolated_and_validated(self):
+        self.data["opencode"] = {"type": "api_key", "key": "oc-test-key-123"}
+        self.data["typesafe"] = {"type": "api_key", "key": "ts-discarded"}
+        self.data["openrouter"] = {"type": "api_key", "key": "!forbidden-shell"}
+        self.write_auth()
+
+        default_doc = auth_document(self.path)
+        self.assertEqual(set(default_doc), {"google", "openai-codex"})
+
+        opencode_doc = auth_document(self.path, classifier_provider="opencode")
+        self.assertEqual(set(opencode_doc), {"google", "openai-codex", "opencode"})
+        self.assertEqual(opencode_doc["opencode"], {"type": "api_key", "key": "oc-test-key-123"})
+
+        with self.assertRaises(ValueError) as err:
+            auth_document(self.path, classifier_provider="openrouter")
+        self.assertNotIn("!forbidden-shell", str(err.exception))
+
+        with patch("harbor_credentials.sys.stdin.isatty", return_value=True), \
+             patch.dict(os.environ, {"PI_CODING_AGENT_DIR": str(self.path.parent), "TYPESAFE_API_KEY": "jev-env-key"}, clear=False):
+            with staged_private_auth(prefix="test-cls-auth-", classifier_provider="typesafe") as staged:
+                loaded = json.loads(staged.read_text())
+                self.assertEqual(set(loaded), {"google", "openai-codex", "typesafe"})
+                self.assertEqual(loaded["typesafe"]["key"], "jev-env-key")
+            self.assertFalse(staged.exists())

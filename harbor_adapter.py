@@ -15,7 +15,7 @@ from harbor.models.task.config import NetworkMode
 from pydantic import StrictBool
 
 from harbor_credentials import upload_auth
-from benchmark_config import MODES, TASK_ID, read_manifest, read_policy, validate_overlay
+from benchmark_config import CLASSIFIER_HOSTS, ENGINES, MODES, TASK_ID, allowed_hosts, read_manifest, read_policy, validate_overlay
 
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +38,8 @@ class RoutedHarnessPiOptions(PiOptions):
     benchmark_mode: Literal["A", "B", "Best"] | None = None
     benchmark_manifests: str | None = None
     benchmark_policy: str | None = None
+    engine: Literal["rules", "weighted", "jev"] = "weighted"
+    classifier_provider: Literal["opencode", "typesafe", "openrouter"] | None = None
 
 
 class RoutedHarnessPi(Pi):
@@ -46,9 +48,19 @@ class RoutedHarnessPi(Pi):
     options_model = RoutedHarnessPiOptions
 
     def __init__(self, *args, version=PI_VERSION, skip_install=True, credential_file=None, hosted_practice=False,
-                 benchmark_mode=None, benchmark_manifests=None, benchmark_policy=None, **kwargs):
+                 benchmark_mode=None, benchmark_manifests=None, benchmark_policy=None,
+                 engine="weighted", classifier_provider=None, **kwargs):
         if version != PI_VERSION or not skip_install:
             raise ValueError("The offline smoke requires Pi 1.8.0 and skip_install=true")
+        if engine not in ENGINES:
+            raise ValueError("Select routing engine rules, weighted, or jev.")
+        if classifier_provider is not None:
+            if classifier_provider not in CLASSIFIER_HOSTS:
+                raise ValueError("Unsupported classifier provider.")
+            if engine != "jev":
+                raise ValueError("A classifier provider can only be set with engine=jev.")
+        self.engine = engine
+        self.classifier_provider = classifier_provider
         self.coding = kwargs.get("model_name") == CODING_MODEL
         self.benchmark = benchmark_mode
         self.hosted = hosted_practice is True or self.benchmark is not None
@@ -75,10 +87,18 @@ class RoutedHarnessPi(Pi):
             "ROUTED_HARNESS_MODE": "active",
             "ROUTED_HARNESS_REFERENCE_PROBE": "1",
             "ROUTED_HARNESS_SCOPE": "public-readme",
-            "ROUTED_HARNESS_ENGINE": "weighted",
+            "ROUTED_HARNESS_ENGINE": self.engine,
             "ROUTED_HARNESS_TRACE": f"{ARTIFACTS}/trace.jsonl",
             "ROUTED_HARNESS_LEDGER_DIR": f"{ARTIFACTS}/ledger",
         }
+        if self.classifier_provider is not None:
+            kwargs["extra_env"]["ROUTED_HARNESS_JEV_PROVIDER"] = self.classifier_provider
+        if self.benchmark_policy and self.engine == "jev":
+            cls_cfg = read_policy(self.benchmark_policy).get("classifier") or {}
+            if self.classifier_provider and cls_cfg.get("provider") and cls_cfg["provider"] != self.classifier_provider:
+                raise ValueError("Classifier provider must match policy.classifier.provider.")
+            if isinstance(cls_cfg.get("id"), str) and cls_cfg["id"]:
+                kwargs["extra_env"]["ROUTED_HARNESS_JEV_MODEL"] = cls_cfg["id"]
         if self.coding:
             kwargs["extra_env"].update({
                 "ROUTED_HARNESS_MODE": "coding",
@@ -236,7 +256,7 @@ class RoutedHarnessPi(Pi):
         verify_script += (
             " && . ~/.nvm/nvm.sh && "
             "(preflight_dir=$(mktemp -d) && trap 'rm -rf \"$preflight_dir\"' EXIT && "
-            f"pi_models=$(NODE_OPTIONS= NODE_PATH= ROUTED_HARNESS_MODE={pi_mode} "
+            f"pi_models=$(NODE_OPTIONS= NODE_PATH= ROUTED_HARNESS_MODE={pi_mode} ROUTED_HARNESS_ENGINE={self.engine} "
             'pi --offline --agent-dir "$preflight_dir" '
             "--no-extensions --no-skills --no-prompt-templates --no-context-files --no-themes --no-mcp "
             f"--extension {STAGE}/src/index.ts --list-models) && "
@@ -262,9 +282,10 @@ class RoutedHarnessPi(Pi):
             await super().run(instruction.strip(), environment, context)
             return
         network = environment.network_policy
+        expected_hosts = set(allowed_hosts(self.engine, self.classifier_provider))
         if self.hosted:
-            if network.network_mode != NetworkMode.ALLOWLIST or set(network.allowed_hosts) != HOSTED_HOSTS:
-                raise ValueError("Hosted practice requires the exact two-provider agent-phase allowlist.")
+            if network.network_mode != NetworkMode.ALLOWLIST or set(network.allowed_hosts) != expected_hosts:
+                raise ValueError("Hosted practice requires the exact configured provider agent-phase allowlist.")
         elif network.network_mode != NetworkMode.NO_NETWORK:
             raise ValueError("Synthetic coding practice requires no network.")
         auth = f"{AUTH_DIR}/auth.json"
@@ -272,7 +293,10 @@ class RoutedHarnessPi(Pi):
             f'test "$(stat -f -c %T /dev/shm)" = tmpfs && mkdir -m 0700 {AUTH_DIR}'
         ))
         try:
-            await upload_auth(environment, self.credential_file, auth)
+            if self.classifier_provider is not None:
+                await upload_auth(environment, self.credential_file, auth, classifier_provider=self.classifier_provider)
+            else:
+                await upload_auth(environment, self.credential_file, auth)
             owner = quote(str(environment.default_user or "root"))
             await self.exec_as_root(environment, command=(
                 f"test -f {auth} && test ! -L {auth} && chmod 0600 {auth} && "

@@ -14,8 +14,24 @@ from harbor.models.task.config import NetworkMode, TaskConfig
 ROOT = Path(__file__).resolve().parent
 PROFILE = ROOT / "harbor_coding_smoke/environment/seccomp.json"
 MODES = ("A", "B", "Best")
+ENGINES = ("rules", "weighted", "jev")
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 PROVIDER_HOSTS = ("chatgpt.com", "generativelanguage.googleapis.com")
+CLASSIFIER_HOSTS = {
+    "opencode": "opencode.ai",
+    "typesafe": "api.typesafe.ai",
+    "openrouter": "openrouter.ai",
+}
+
+
+def allowed_hosts(engine="weighted", classifier_provider=None):
+    if engine == "jev" and classifier_provider:
+        host = CLASSIFIER_HOSTS.get(classifier_provider)
+        if not host:
+            raise ValueError(f"Unsupported classifier provider: {classifier_provider}")
+        if host not in PROVIDER_HOSTS:
+            return (*PROVIDER_HOSTS, host)
+    return PROVIDER_HOSTS
 BLOCKED_WORKDIR_PREFIXES = (
     "/tests", "/logs", "/installed-agent", "/dev", "/proc", "/sys", "/tmp", "/run", "/root", "/etc", "/solution"
 )
@@ -47,6 +63,23 @@ def read_policy(path):
         cards = {entry["model"] for entry in policy["rateCards"]
                  if entry["billingBasis"] == "published_reference_usd"}
         bounds = [policy["referenceCostCeilingUsd"], policy["latencyTargetMs"]]
+        classifier = policy.get("classifier")
+        if classifier is not None:
+            if not isinstance(classifier, dict):
+                raise ValueError
+            timeout = classifier.get("timeoutMs")
+            if timeout is not None and (type(timeout) is not int or not 50 <= timeout <= 10_000):
+                raise ValueError
+            for flag in ("allowUnknownScope", "allowSensitiveScope", "strict"):
+                if flag in classifier and type(classifier[flag]) is not bool:
+                    raise ValueError
+            rate_card = classifier.get("rateCard")
+            if rate_card is not None:
+                if (not isinstance(rate_card, dict)
+                        or rate_card.get("billingBasis") != "published_reference_usd"
+                        or not all(type(rate_card.get(k)) in (int, float) and math.isfinite(rate_card[k]) and rate_card[k] >= 0
+                                   for k in ("input", "output", "cacheRead", "cacheWrite"))):
+                    raise ValueError
         if (len(models) == 2 and set(models) == expected and
                 cards == {f"{provider}/{model}" for provider, model, _ in expected}
                 and all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in bounds)
