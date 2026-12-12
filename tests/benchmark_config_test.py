@@ -135,12 +135,12 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
         tokens = {"input": 42, "cacheRead": 5, "output": 3, "cacheWrite": 1}
         call = {"type": "call", "benchmarkMode": "A", "dispatched": {"provider": "openai-codex", "id": "gpt-6.2-sol"},
                 "effectiveThinkingLevel": "medium", "switched": False, "usage": tokens, "latencyMs": 20,
-                "reconciliation": {"source": "published_reference_estimate", "costUsd": 0.001}}
+                "reconciliation": {"source": "published_reference_estimate", "costUsd": 0.0001195}}
         receipt = {"type": "task_receipt", "benchmarkMode": "A", "taskId": "fixture-journal",
-                   "budget": {"tokens": tokens}, "referenceBudget": {"estimatedUsd": 0.001},
+                   "budget": {"tokens": tokens}, "referenceBudget": {"estimatedUsd": 0.0001195},
                    "actualBillingUsd": None, "accountingComplete": True}
         (trace / "ledger/fixture-journal.jsonl").write_text(json.dumps({"budget": {"tokens": tokens,
-            "referenceEstimatedUsd": 0.001}, "pendingRequestIds": [], "reservations": []}))
+            "referenceEstimatedUsd": 0.0001195}, "pendingRequestIds": [], "reservations": []}))
         file = trace / "trace.jsonl"
         file.write_text("\n".join(map(json.dumps, [call, receipt])))
         row = summarize_trial(result, "A")
@@ -148,7 +148,43 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["tokens"], {"uncachedInput": 42, "cachedInput": 5, "output": 3, "cacheWrites": 1})
         self.assertTrue(row["accountingComplete"] and row["trajectoryExported"])
         self.assertIsNone(row["actualBillingUsd"])
-        self.assertTrue(write_summary(jobs, ["fixture"], "A")[1])
+        self.assertEqual(row["costUsd"], {"uncachedInput": "0.00008400", "cachedInput": "0.00000050", "cacheWrites": "0.00000500",
+                                          "output": "0.00003000", "total": "0.00011950"})
+        path, complete = write_summary(jobs, ["fixture"], "A")
+        totals = json.loads(path.read_text())["totals"]
+        self.assertTrue(complete and totals["accountingComplete"])
+        self.assertEqual((totals["tokens"], totals["costUsd"]), (row["tokens"], row["costUsd"]))
+        self.assertEqual(totals["costPerPassedTaskUsd"], "0.00011950")
+        # A planned task without a result keeps the total a lower bound.
+        partial = json.loads(write_summary(jobs, ["fixture", "absent"], "A")[0].read_text())["totals"]
+        self.assertEqual((partial["lowerBound"], partial["tasksWithUsage"], partial["costPerPassedTaskUsd"]), (True, 1, None))
+        # Delegated children are inside the receipt but are not parent calls.
+        child = {"type": "subtask", "selected": {"model": {"provider": "google", "id": "gemini-3.5-flash-lite"}},
+                 "usage": {"input": 10, "cacheRead": 0, "cacheWrite": 0, "output": 2}}
+        file.write_text("\n".join(map(json.dumps, [call, child, receipt])))
+        self.assertEqual(summarize_trial(result, "A")["reconciliation"]["problems"], ["token_mismatch", "cost_mismatch"])
+        both = {**tokens, "input": 52, "output": 5}
+        spent = 0.0001195 + (10 * 0.3 + 2 * 2.5) / 1e6
+        merged = {**receipt, "budget": {"tokens": both}, "referenceBudget": {"estimatedUsd": spent}}
+        ledger = trace / "ledger/fixture-journal.jsonl"
+        saved = ledger.read_text()
+        ledger.write_text(json.dumps({"budget": {"tokens": both, "referenceEstimatedUsd": spent}, "pendingRequestIds": [], "reservations": []}))
+        file.write_text("\n".join(map(json.dumps, [call, child, merged])))
+        row = summarize_trial(result, "A")
+        self.assertTrue(row["accountingComplete"] and row["reconciliation"]["exact"])
+        self.assertEqual((row["costUsd"]["total"], row["reconciliation"]["outsideParentCalls"]), ("0.00012750", 1))
+        # A receipt that claims more than its calls show is never reported as complete.
+        ledger.write_text(saved)
+        wrong = {**call, "usage": {**tokens, "output": 4}}
+        file.write_text("\n".join(map(json.dumps, [wrong, receipt])))
+        row = summarize_trial(result, "A")
+        self.assertFalse(row["accountingComplete"])
+        self.assertEqual(row["reconciliation"]["problems"], ["call_cost_mismatch", "token_mismatch", "cost_mismatch"])
+        # A failed provider call without usage stays unknown.
+        lost = {**call, "usage": None, "reconciliation": {"source": "unknown", "costUsd": None}}
+        file.write_text("\n".join(map(json.dumps, [call, lost, {**receipt, "accountingComplete": False}])))
+        row = summarize_trial(result, "A")
+        self.assertEqual((row["accountingComplete"], row["reconciliation"]["callsWithoutUsage"], row["costUsd"]["total"]), (False, 1, "0.00011950"))
         call["effectiveThinkingLevel"] = "low"
         file.write_text("\n".join(map(json.dumps, [call, receipt])))
         with self.assertRaisesRegex(ValueError, "Pinned benchmark"):

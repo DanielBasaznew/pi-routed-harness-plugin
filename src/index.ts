@@ -8,6 +8,7 @@ import { selectEngine, type Recommendation, type RoutingContext } from "./engine
 import { recommendWithJev, type ClassifierRegistry, type JevDecisionOutcome, type SubtaskClassifierMetadata } from "./jev.ts";
 import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision, type PolicyModel } from "./policy.ts";
 import { buildRoutingContext } from "./routing-context.ts";
+import { CompactedHistory, compactionSource } from "./compaction.ts";
 import {
   CallCalibration, compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget,
   type CacheObservation, type CacheState, type CallIdentity, type HorizonForecast, type OutputTokenBasis, type ReportedUsage, type TaskHorizonInput,
@@ -167,6 +168,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     } : null);
   };
   let routingOff = false;
+  /** What /route off pinned in coding mode. The session keeps its virtual model, so budget, journal and turn limits still apply. */
+  let operatorPin: { model: PolicyModel; thinkingLevel: "medium" | "high" } | undefined;
+  const history = new CompactedHistory();
+  let proposedCompaction: { messages: readonly unknown[]; summary: string } | undefined;
+  let lastRoute: ModelRouteRequest["previous"];
   let latest: { mode: string; summary: string; taskId: string } | undefined;
   let taskCalls: {
     model: string;
@@ -291,6 +297,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       latencyEstimate,
       pinnedEstimateUsd,
       ...(benchmark ? { benchmarkMode: runMode } : {}),
+      ...(routingOff ? { routingOff } : {}),
       routingMode: policy?.mode === "active" ? "active" : engine ? "shadow" : "probe",
       switchReason: policy?.mode === "active"
         ? policy.rules.find((name) => name.startsWith("switch_")) ?? "no_model_switch"
@@ -759,6 +766,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     finishInternal(null, true);
     resetTask();
+    history.clear();
+    proposedCompaction = undefined;
+    lastRoute = undefined;
     invalidateCache(null);
     cacheEpoch++;
     write({ type: "extension_loaded", model: coding ? "routed-harness/coding" : "routed-harness/probe" });
@@ -860,8 +870,20 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("cache_warming_decision", (_event, ctx) => {
     if (isAuto(ctx.model)) return { action: "stop" };
   });
-  pi.on("session_before_compact", (_event, ctx) => {
-    if (isAuto(ctx?.model)) return { cancel: true };
+  pi.on("session_before_compact", (event, ctx) => {
+    if (isAuto(ctx?.model)) {
+      // Pi's own summarizer would need an unrouted model call while another request may be reserved. Supply the summary instead.
+      const { preparation } = event;
+      const messages = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
+      const limits = codingTask?.snapshot();
+      const summary = history.summarize(messages, [
+        `Protected-work scope: ${scope.snapshot().classification}.`,
+        ...(limits ? [`Workspace revision ${limits.workspaceRevision}. Turns used: ${limits.turns} of ${limits.maxTurns}.`] : []),
+      ], preparation.previousSummary);
+      proposedCompaction = { messages, summary };
+      return { compaction: { summary, firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore,
+        details: { source: compactionSource } } };
+    }
     invalidateCache("compaction");
     cacheEpoch++;
     beginInternal("compaction");
@@ -870,16 +892,32 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     invalidateCache("compaction");
     cacheEpoch++;
     parentExposedPaths.clear();
+    const { summary, tokensBefore, details } = event.compactionEntry as { summary?: string; tokensBefore?: number; details?: unknown };
+    const proposed = proposedCompaction;
+    proposedCompaction = undefined;
+    if (proposed && event.fromExtension && proposed.summary === summary
+      && (details as { source?: unknown } | undefined)?.source === compactionSource) {
+      history.commit(proposed.messages, summary);
+      // The request already routed was priced on the old prompt; the new epoch marks its estimate stale when it settles.
+      write({ type: "compaction", taskId, reason: event.reason, source: compactionSource, tokensBefore, summaryBytes: Buffer.byteLength(summary),
+        messagesReplaced: proposed.messages.length, modelCalls: 0, costUsd: 0, cacheEpoch, routedRequestInFlight: pending?.call.requestId ?? null,
+        scope: scope.snapshot().classification, budgetAfter: budget.snapshot(ceiling) });
+      return;
+    }
     if (!internal) beginInternal("compaction");
     finishInternal(event.compactionEntry.usage ?? null, event.fromExtension);
   });
-  pi.on("session_compact_failed", () => finishInternal(null, true));
+  pi.on("session_compact_failed", () => {
+    proposedCompaction = undefined;
+    finishInternal(null, true);
+  });
   pi.on("session_before_tree", ({ preparation }, ctx) => {
     if (preparation.userWantsSummary && isAuto(ctx.model)) return { cancel: true };
     if (preparation.userWantsSummary && preparation.entriesToSummarize.length) beginInternal("branch_summary");
   });
   pi.on("session_tree", (event) => {
     if (!internal && event.summaryEntry) beginInternal("branch_summary");
+    history.clear();
     if (internal?.kind === "branch_summary") finishInternal(event.summaryEntry?.usage ?? null, event.fromExtension ?? false);
     invalidateCache("unobserved_call");
     cacheEpoch++;
@@ -1106,6 +1144,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       ...(coding ? { codingLimits: codingTask?.snapshot() ?? null } : {}),
       ...(benchmark ? { benchmarkMode: runMode, actualBillingBasis: actualBillingUsd === null ? null : "provider_reported_all_calls" } : {}),
       accountingComplete,
+      ...(routingOff ? { routingOff } : {}),
       ...(taskFailures.length ? { providerFailures: taskFailures } : {}),
       referenceBudget: referenceProbe || hostedCoding ? { ceilingUsd: configState.config?.referenceCostCeilingUsd ?? null,
         estimatedUsd: snapshot.referenceEstimatedUsd, actual: false } : null,
@@ -1159,11 +1198,25 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("route", {
-    description: "Explain the latest route or use /route off to pin a physical model",
+    description: "Explain the latest route or use /route off to stop routing and pin one model",
     async handler(args, ctx) {
       let summary: string;
       if (coding && args.trim() === "off") {
-        summary = "Coding mode requires shared routing policy.";
+        const config = configState.config;
+        const entry = pin ? config?.models.find((model) => `${model.provider}/${model.id}` === pin) : baseline;
+        const physical = entry && ctx.modelRegistry.find(entry.provider, entry.id);
+        if (benchmarkPin) {
+          summary = `This run is already pinned to ${benchmarkPin.model.provider}/${benchmarkPin.model.id}. It never routes.`;
+        } else if (!config || !entry || !physical || physical.api === "pi-virtual" || !ctx.modelRegistry.hasConfiguredAuth(physical)) {
+          summary = "Routing was not changed: no authenticated, allowlisted model is available to pin.";
+        } else if (entry.tier !== "frontier" && (config.sensitive.minimumTier === "frontier" || config.minimumTier === "frontier")) {
+          // Scope can become protected at any step, and a pin cannot move up when it does.
+          summary = `Routing was not changed: ${pin} is below the tier that protected work requires.`;
+        } else {
+          routingOff = true;
+          operatorPin = { model: entry, thinkingLevel: config.sensitive.minimumThinking === "high" ? "high" : "medium" };
+          summary = `Routing off. Every further call uses ${entry.provider}/${entry.id} at ${operatorPin.thinkingLevel} effort. Budget, turn and file limits still apply.`;
+        }
       } else if (args.trim() === "off") {
         const entry = pin ? configState.config?.models.find((model) => `${model.provider}/${model.id}` === pin) : baseline;
         const physical = entry && ctx.modelRegistry.find(entry.provider, entry.id);
@@ -1217,7 +1270,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       const modelB = active ? configState.config?.models.find((model) => model.tier === "economy")
         ?? { provider: "google", id: "gemini-3.5-flash-lite" }
         : readModelRef(process.env.ROUTED_HARNESS_MODEL_B, "ROUTED_HARNESS_MODEL_B");
-      if (routingOff) throw new Error("Routing is off for this extension session.");
+      if (routingOff && !codingRoute) throw new Error("Routing is off for this extension session.");
+      const fixedPin = codingRoute ? benchmarkPin ?? operatorPin : undefined;
       if (sameModel(modelA, modelB)) throw new Error("Configure two distinct physical models");
 
       taskTouched = true;
@@ -1237,12 +1291,12 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         return candidate?.api === entry.api && candidate.baseUrl === entry.baseUrl
           && ctx.modelRegistry.hasConfiguredAuth(candidate);
       }) : [];
-      if (hosted && (benchmarkPin
-        ? !hostedCandidates.some((entry) => sameModel(entry, benchmarkPin.model))
+      if (hosted && (fixedPin
+        ? !hostedCandidates.some((entry) => sameModel(entry, fixedPin.model))
         : hostedCandidates.length !== hostedCodingModels.length)) {
         taskStatus = "blocked";
         write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, rule: "hosted_coding_credentials" });
-        throw new Error(benchmarkPin ? "The pinned benchmark provider must have configured credentials."
+        throw new Error(fixedPin ? "The pinned benchmark provider must have configured credentials."
           : "Both pinned hosted providers must have configured credentials.");
       }
       const reference = active && referenceProbe;
@@ -1265,7 +1319,10 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       }
       const prefix = projectPrefix(request.messages);
       const now = performance.now();
-      const previous = request.failed ?? request.previous;
+      // After a compaction, routing evidence comes from the whole conversation. Prices and provider compatibility use what will be sent.
+      const observed: ModelRouteRequest = history.active
+        ? { ...request, messages: history.restore(request.messages), previous: request.previous ?? lastRoute } : request;
+      const previous = observed.failed ?? observed.previous;
       const staying = previous ? { model: `${previous.model.provider}/${previous.model.id}`,
         thinking: previous.thinkingLevel ?? "unknown" } : null;
       const stayRates = staying ? rates.get(staying.model) : undefined;
@@ -1323,7 +1380,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
             ? observedSnapshot.classification
             : "unknown" as const;
       const previousFromUnknownScopeFloor = codingRoute && unverifiedCodingFloorOverride && !frontierEscalated;
-      const context = engine && buildRoutingContext(request, modelB, modelA, previousFromUnknownScopeFloor,
+      const context = engine && buildRoutingContext(observed, modelB, modelA, previousFromUnknownScopeFloor,
         codingRoute ? codingTask?.currentWorkspaceRevision() : undefined, trustedScope);
       const finishRoute = (resolved: { recommendation: Recommendation | undefined; jevOutcome: JevDecisionOutcome | null }) => {
         if (resolved.jevOutcome?.cancelled) taskStatus = "aborted";
@@ -1340,6 +1397,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           resolvedCodingScope: previousFromUnknownScopeFloor,
           frontierEscalated: codingRoute ? frontierEscalated : undefined,
           benchmarkPin: hosted && benchmark ? benchmarkPin : undefined,
+          operatorPin: codingRoute ? operatorPin : undefined,
           enforce: active ? { journalEnabled: Boolean(ledgerDirectory && tracePath),
             boundedTransport: boundedTransport(settings), referenceProbe: reference, referenceCoding: hosted, codingTask: codingRoute } : undefined,
           assess,
@@ -1370,9 +1428,10 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           ? estimateCall(pinnedTarget, prefix, baselineShadow, rates.get(pinnedKey), now,
             calibration.learned(pinnedTarget, rates.get(pinnedKey)?.outputTokens ?? 512))
           : null;
-        const call = makeCall(request, selected, thinking, recommendation, policy, assessment.economics, assessment.latency,
+        const call = makeCall(observed, selected, thinking, recommendation, policy, assessment.economics, assessment.latency,
           pinnedEstimate?.cost.totalUsd ?? null, resolved.jevOutcome);
         const switchExplanation = call.switchReason === "switch_expected_savings" ? " The switch is estimated to save money."
+          : call.switchReason === "switch_operator_pin" ? " You turned routing off."
           : call.switchReason === "switch_required_by_constraints" ? " Staying failed the policy constraints." : "";
         const decisionSummary = active ? policy!.explanation : "The fixed integration rule selected this model.";
         latest = { mode: call.routingMode, taskId,
@@ -1435,6 +1494,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           ?? configState.config?.models.find((entry) => sameModel(entry, model))
           ?? null;
         const routed = { model, thinkingLevel: thinking };
+        if (request.reason !== "direct") lastRoute = routed;
         if (pacingWaitMs <= 0 || !pending) return routed;
         // Honor the pacing or Retry-After wait before the request leaves. An abort releases the reservation unsent.
         const waitingFor = pending.call.requestId;
@@ -1459,10 +1519,14 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         });
       };
       if (!context) return finishRoute({ recommendation: undefined, jevOutcome: null });
+      if (codingRoute && operatorPin) {
+        return finishRoute({ jevOutcome: null, recommendation: { engine: engine!.id, tier: operatorPin.model.tier,
+          thinkingLevel: operatorPin.thinkingLevel, confidence: 1, reason: "The operator turned routing off; no engine was asked.", evidence: context } });
+      }
       if (engine?.id !== "jev") {
         return finishRoute({ recommendation: engine!.recommend(structuredClone(context)), jevOutcome: null });
       }
-      const lastUserContent = request.messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
+      const lastUserContent = observed.messages.filter((m) => m.role === "user").at(-1)?.content ?? "";
       const promptText = typeof lastUserContent === "string"
         ? lastUserContent
         : lastUserContent.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ");

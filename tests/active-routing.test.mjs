@@ -18,7 +18,7 @@ const usage = { input: 5, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 9
 const auto = { provider: "routed-harness", id: "auto" };
 const request = (text = readmeTask) => ({ reason: "user", thinkingLevel: "high", messages: [{ role: "user", content: text }] });
 
-function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false, repository = false, benchmarkMode, manifest, scopeAudit = "0" } = {}) {
+function harness(t, engine, { setup, overrides, mode = "active", providerSettings = settings, reference = false, hosted = false, repository = false, benchmarkMode, manifest, scopeAudit = "0" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "active-router-test-"));
   const trace = join(dir, "trace.jsonl");
   const configPath = join(dir, "policy.json");
@@ -81,6 +81,7 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
   }));
   if (repository) {
     mkdirSync(join(dir, "payments"));
+    setup?.(dir);
     writeFileSync(join(dir, "answer.cjs"), "ordinary");
     writeFileSync(join(dir, "payments/code.cjs"), "sensitive");
     writeFileSync(env.ROUTED_HARNESS_TASK_MANIFEST, JSON.stringify(manifest ?? {
@@ -141,7 +142,6 @@ test("unknown context retains protected quality and internal calls cannot bypass
   assert.equal(approved.thinkingLevel, "medium");
   h.complete(approved);
   assert.throws(() => h.route({ ...request(), reason: "direct", previous: approved }), /Direct requests/);
-  assert.deepEqual(h.handlers.get("session_before_compact")({}, h.ctx), { cancel: true });
   assert.deepEqual(h.handlers.get("session_before_tree")({ preparation: { userWantsSummary: true } }, h.ctx), { cancel: true });
   assert.deepEqual(h.handlers.get("cache_warming_decision")({}, h.ctx), { action: "stop" });
 });
@@ -283,6 +283,80 @@ test("cache-aware tuning policy models observed prefix reuse, switch cache loss 
   const compactEntry = blocked.policy.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol");
   assert.equal(compactEntry.assessment.economics.stay.cacheAssumption, "compaction");
   assert.ok(compactEntry.rejectedBy.includes("budget_unknown"));
+});
+
+test("compaction keeps failure evidence, the previous model and the budget, and prices the next call cold", (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true, manifest: {
+    read: ["answer.cjs"], edit: ["answer.cjs"], tests: {}, deadlineMs: 10000, maxTurns: 8 } });
+  const work = request("Fix answer.cjs");
+  const exchange = (id, name, args, isError) => [
+    { role: "assistant", provider: frontier.provider, model: frontier.id, stopReason: "toolUse", content: [{ type: "toolCall", id, name, arguments: args }] },
+    { role: "toolResult", toolName: name, toolCallId: id, isError, content: [{ type: "text", text: isError ? "expected 2, got 3" : "ok" }] }];
+  const dropped = [...work.messages, ...exchange("e1", "task_edit", { path: "answer.cjs" }, false), ...exchange("t1", "task_test", { name: "unit" }, true)];
+  const kept = exchange("r1", "task_read", { path: "answer.cjs" }, false);
+  const first = h.route(work);
+  h.complete(first, "toolUse");
+  const preparation = { messagesToSummarize: [], turnPrefixMessages: dropped, firstKeptEntryId: "kept", tokensBefore: 900 };
+  const result = h.handlers.get("session_before_compact")({ preparation, reason: "threshold" }, h.ctx);
+  assert.equal(result.cancel, undefined);
+  const { summary, firstKeptEntryId, details } = result.compaction;
+  assert.equal(firstKeptEntryId, "kept");
+  assert.match(summary, /Fix answer\.cjs[\s\S]*task_edit[\s\S]*task_test[^\n]*FAILED: expected 2, got 3/);
+  h.handlers.get("session_compact")({ compactionEntry: { summary, tokensBefore: 900, details }, fromExtension: true, reason: "threshold" });
+  const live = [{ role: "user", content: [{ type: "text", text: `<summary>\n${summary}\n</summary>` }] }, ...kept];
+  // Pi finds no earlier response in the shortened history, so `previous` is absent here.
+  const next = h.route({ reason: "continuation", thinkingLevel: "high", messages: live });
+  assert.equal(next.model.provider, frontier.provider);
+  h.complete(next);
+  const records = h.readTrace();
+  const call = records.filter((record) => record.type === "call").at(-1);
+  assert.equal(call.policy.evidence.tools.openFailures, 1, "the failure dropped from the prompt still counts");
+  assert.equal(call.policy.evidence.tools.editTools, 1);
+  assert.ok(call.policy.rules.includes("hold_frontier_until_recovery"));
+  assert.deepEqual(call.previous, { provider: frontier.provider, id: frontier.id });
+  assert.equal(call.probeEstimate.proposed.tokens.cacheRead, 0);
+  assert.equal(call.budgetAfter.unknownCalls, 0);
+  assert.equal(records.find((record) => record.type === "compaction").modelCalls, 0);
+  // A second compaction keeps what the first one recorded.
+  const again = h.handlers.get("session_before_compact")({ preparation: { ...preparation, turnPrefixMessages: kept, previousSummary: summary }, reason: "threshold" }, h.ctx);
+  assert.match(again.compaction.summary, /Fix answer\.cjs[\s\S]*FAILED: expected 2, got 3[\s\S]*task_read/);
+});
+
+test("a summary supplied by another extension is still treated as unknown spending", (t) => {
+  const h = harness(t, "rules");
+  h.complete(h.route(request()));
+  const preparation = { messagesToSummarize: request().messages, turnPrefixMessages: [], firstKeptEntryId: "k", tokensBefore: 9 };
+  h.handlers.get("session_before_compact")({ preparation, reason: "manual" }, h.ctx);
+  h.handlers.get("session_compact")({ compactionEntry: { summary: "someone else's", tokensBefore: 9 }, fromExtension: true, reason: "manual" });
+  assert.equal(h.readTrace().at(-1).type, "internal_usage");
+  assert.equal(h.readTrace().at(-1).budgetAfter.unknownCalls, 1);
+});
+
+test("/route off in coding mode pins the next dispatch, keeps limits, and refuses a pin below the protected floor", async (t) => {
+  const off = async (h) => { await h.commands.get("route")("off", h.ctx); return h.readTrace().at(-1); };
+  const h = harness(t, "weighted", { mode: "coding", repository: true, manifest: { verifiedScope: "ordinary",
+    repository: { readRoots: ["src"], editRoots: [] }, read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 3 },
+    setup: (dir) => mkdirSync(join(dir, "src")) });
+  const work = request("Read answer.cjs");
+  const first = h.route(work);
+  assert.equal(first.model.provider, economy.provider, "routing starts on the cheap model");
+  h.complete(first, "stop", 200);
+  assert.equal((await off(h)).routingOff, true);
+  for (let turn = 0; turn < 2; turn++) {
+    const next = h.route({ ...work, reason: turn ? "retry" : "continuation", previous: first });
+    assert.deepEqual([next.model.provider, next.thinkingLevel], [frontier.provider, "medium"]);
+    h.complete(next);
+    const call = h.readTrace().at(-1);
+    assert.ok(call.routingOff && call.policy.rules.includes("operator_model_pin"));
+    assert.equal(call.budgetAfter.unknownCalls, 0);
+  }
+  assert.throws(() => h.route({ ...work, reason: "continuation", previous: first }), /turn limit/);
+
+  process.env.ROUTED_HARNESS_PIN = `${economy.provider}/${economy.id}`;
+  t.after(() => delete process.env.ROUTED_HARNESS_PIN);
+  const refused = await off(harness(t, "weighted", { mode: "coding", repository: true }));
+  assert.equal(refused.routingOff, false);
+  assert.match(refused.summary, /below the tier/);
 });
 
 test("provider-history compatibility gate rejects incompatible switches to Gemini 3+ and falls back through shared policy", async (t) => {

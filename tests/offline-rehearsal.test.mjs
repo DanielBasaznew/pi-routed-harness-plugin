@@ -33,7 +33,8 @@ function rehearse(t, mode, extraEnv = {}, extensions = [], extra = {}, adjustPol
   writeFileSync(policyPath, JSON.stringify(adjustPolicy(JSON.parse(readFileSync(join(repo, "benchmark-practice-smoke-policy.json"), "utf8")))));
   mkdirSync(agent);
   mkdirSync(join(dir, "ledger")); // the Harbor adapter creates it before the run
-  cpSync(join(repo, "benchmark-practice-settings.json"), join(agent, "settings.json"));
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({
+    ...JSON.parse(readFileSync(join(repo, "benchmark-practice-settings.json"), "utf8")), ...extra.settings }));
   const jwt = `x.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "synthetic" } })).toString("base64url")}.y`;
   writeFileSync(join(agent, "auth.json"), JSON.stringify({
     google: { type: "api_key", key: "synthetic-offline-key" },
@@ -52,7 +53,7 @@ function rehearse(t, mode, extraEnv = {}, extensions = [], extra = {}, adjustPol
     "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
     "--tools", "task_read,task_read_many,task_edit,task_test,task_test_output,task_list,task_search,task_patch,task_delegate",
     "--model", "routed-harness/coding", ...extensions.flatMap((path) => ["--extension", path]), "--extension", join(repo, "src/index.ts"),
-    "--", extra.instruction ?? readFileSync(join(task, "instruction.md"), "utf8"),
+    "--", ...(extra.before ?? []), extra.instruction ?? readFileSync(join(task, "instruction.md"), "utf8"),
   ], { cwd: work, encoding: "utf8", timeout: 60_000, env: {
     HOME: dir, PATH: "/usr/bin:/bin", OFFLINE_STUB_LOG: sentLog,
     ROUTED_HARNESS_MODE: "coding", ROUTED_HARNESS_ENGINE: "weighted", ROUTED_HARNESS_BENCHMARK_MODE: mode,
@@ -210,4 +211,53 @@ test("offline rehearsal (delegation): child calls use the provider pacing window
   assert.equal(sent.filter((request) => request.host === "generativelanguage.googleapis.com").length, 1);
   assert.deepEqual(subtasks.map((record) => record.status), ["completed", "rate_limit_deferred"]);
   assert.equal(receipt.accountingComplete, true);
+});
+
+// ---- Compaction and /route off through real Pi. Pi decides to compact, calls the plugin, saves the entry and continues. ----
+const compactAlways = { settings: { compaction: { enabled: true, reserveTokens: 1_048_000, keepRecentTokens: 1 } } };
+
+test("offline rehearsal (compaction): Pi compacts a routed task, the next request carries the record, accounting stays complete", (t) => {
+  const { run, sent, records } = rehearse(t, "Best", { OFFLINE_STUB_READS: "3" }, [], compactAlways);
+  const detail = () => `${run.stderr}\n${JSON.stringify(records).slice(0, 3000)}`;
+  const events = run.stdout.trim().split("\n").map(JSON.parse);
+  const ended = events.filter((event) => event.type === "compaction_end");
+  const compactions = records.filter((record) => record.type === "compaction");
+  assert.ok(compactions.length >= 2, detail());
+  assert.ok(ended.length && ended.every((event) => event.result && !event.aborted && !event.errorMessage), "Pi reports every compaction as completed");
+  assert.equal(sent.length, 4, "three tool calls and the answer: compaction itself sends nothing");
+  assert.ok(compactions.every((record) => record.modelCalls === 0 && record.costUsd === 0));
+  const last = JSON.stringify(sent.at(-1).body);
+  assert.ok(last.includes("Earlier messages were replaced by this record"), detail());
+  assert.ok(last.includes("interval") && last.includes("task_read"), "the request and the completed tool calls survive");
+  const calls = records.filter((record) => record.type === "call");
+  assert.equal(calls[1].reconciliation.cacheInvalidatedAfterEstimate, true, "the estimate made before compaction is marked stale");
+  assert.equal(calls[2].probeEstimate.proposed.cacheAssumption, "compaction", "the next decision is priced without cache reuse");
+  assert.equal(calls[2].probeEstimate.proposed.tokens.cacheRead, 0);
+  const receipt = records.find((record) => record.type === "task_receipt");
+  assert.deepEqual([receipt.status, receipt.accountingComplete, receipt.budget.unknownCalls], ["settled", true, 0], detail());
+  assert.equal(receipt.budget.tokens.input, 900 * 4);
+});
+
+test("offline rehearsal (compaction): an escalation and a compaction on the same step still reach the stronger model", (t) => {
+  const { sent, records } = rehearse(t, "Best", { OFFLINE_STUB_READ_PATH: "app/missing.mjs" }, [], compactAlways);
+  assert.deepEqual(sent.map((request) => request.host), ["generativelanguage.googleapis.com", "chatgpt.com"]);
+  assert.ok(JSON.stringify(sent[1].body).includes("Earlier messages were replaced by this record"));
+  assert.equal(records.find((record) => record.type === "task_receipt").accountingComplete, true);
+});
+
+test("offline rehearsal (/route off): the next real dispatch and every later one use the pinned model", (t) => {
+  const routed = rehearse(t, "Best");
+  assert.equal(routed.sent[0].host, "generativelanguage.googleapis.com", "the same task is routed to Gemini when routing is on");
+  const { run, sent, records } = rehearse(t, "Best", {}, [], { before: ["/route off"] });
+  const detail = () => `${run.stderr}\n${JSON.stringify(records).slice(0, 3000)}`;
+  const control = records.find((record) => record.type === "routing_control");
+  assert.equal(control.routingOff, true, detail());
+  assert.ok(sent.length >= 1 && sent.every((request) => request.host === "chatgpt.com" && request.body.model === "gpt-6.2-sol"), detail());
+  assert.ok(sent.every((request) => request.body.max_output_tokens === 4096), "the output cap still applies");
+  for (const call of records.filter((record) => record.type === "call")) {
+    assert.equal(call.routingOff, true);
+    assert.ok(call.policy.rules.includes("operator_model_pin"));
+  }
+  const receipt = records.find((record) => record.type === "task_receipt");
+  assert.deepEqual([receipt.status, receipt.accountingComplete, receipt.routingOff], ["settled", true, true], detail());
 });

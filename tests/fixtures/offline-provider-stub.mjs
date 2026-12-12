@@ -2,6 +2,7 @@
 // answers with minimal scripted streams. Gemini: one task_read tool call (OFFLINE_STUB_READ_PATH), then a final answer. Codex: a final answer,
 // after as many scripted task_delegate calls as OFFLINE_STUB_DELEGATIONS (arguments in OFFLINE_STUB_DELEGATE_ARGS). A Gemini request
 // without tools is a delegated child and gets text, or HTTP 429 with OFFLINE_STUB_CHILD_429=1.
+// OFFLINE_STUB_READS=N makes the first N Gemini requests tool calls instead of one.
 // OFFLINE_STUB_GEMINI_503=N answers the first N Gemini requests with HTTP 503.
 import { appendFileSync } from "node:fs";
 import zlib from "node:zlib";
@@ -31,7 +32,7 @@ const stub = async (input, init = {}) => {
       return new Response(JSON.stringify({ error: { code: 503, message: "The model is overloaded.", status: "UNAVAILABLE" } }),
         { status: 503, headers: { "content-type": "application/json" } });
     }
-    const first = geminiCalls++ === 0 && !child;
+    const first = geminiCalls++ < Number(process.env.OFFLINE_STUB_READS ?? 1) && !child;
     const part = first
       ? { functionCall: { name: "task_read", args: { path: process.env.OFFLINE_STUB_READ_PATH ?? "app/planner.mjs" } }, thoughtSignature: "b2ZmbGluZS1zaWduYXR1cmU=" }
       : { text: "Done." };

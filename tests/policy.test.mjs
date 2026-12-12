@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { selectEngine } from "../src/engines.ts";
 import { evaluatePolicy, parsePolicy } from "../src/policy.ts";
@@ -190,4 +191,93 @@ test("warm effort is kept unless lowering it saves money", () => {
   assert.equal(dearer.approved.thinkingLevel, "medium");
   assert.ok(dearer.rules.includes("stay_cheaper_or_equal"));
   assert.equal(run(0.0005).approved.thinkingLevel, "low");
+});
+
+// The decision recorded as e848ea5b (traces/best-after-fix/nesquena__hermes-webui-330_interface.jsonl): 6,558 cached Gemini tokens were
+// given up, staying was estimated at $0.00189724 and switching at $0.02341.
+const recorded = (() => {
+  const policy = JSON.parse(readFileSync(new URL("../benchmark-practice-policy.json", import.meta.url), "utf8"));
+  const [gemini, sol] = ["economy", "frontier"].map((tier) => policy.models.find((model) => model.tier === tier));
+  const cards = new Map(policy.rateCards.map((card) => [card.model, card]));
+  const price = (model, input, cacheRead, output) => {
+    const card = cards.get(`${model.provider}/${model.id}`);
+    return { target: { model: card.model, thinking: "low" }, tokens: { input, cacheRead, cacheWrite: 0, output }, cacheCandidateTokens: cacheRead,
+      cost: { totalUsd: (input * card.input + cacheRead * card.cacheRead + output * card.output) / 1e6 }, modeledColdCostUsd: 0.05 };
+  };
+  const stay = price(gemini, 4310, 6558, 163);
+  const decideRecorded = (over = {}) => evaluatePolicy({
+    configState: parsePolicy(policy), reason: "continuation", previousModel: gemini, previousThinkingLevel: "low", trustedPaths: null,
+    recommendation: { ...advice, tier: "frontier", thinkingLevel: "medium" }, tools: { ...tools, openFailures: 1 },
+    observedScope: { classification: "unknown", observedActions: 3, opaqueActions: 1 }, frontierEscalated: false,
+    availableModels: [gemini, sol].map((model) => ({ ...model, thinkingLevels: ["low", "medium", "high"] })),
+    enforce: { journalEnabled: true, boundedTransport: true, referenceCoding: true, codingTask: true },
+    assess: (model) => {
+      const proposed = model.id === gemini.id ? stay : price(sol, 10890, 0, 163);
+      const net = stay.cost.totalUsd - proposed.cost.totalUsd;
+      return { economics: { stay, proposed, netSavingsUsd: net, horizon: { netSavingsUsd: net } },
+        budget: new TaskBudget().snapshot(8.5, true), latency: { estimatedMs: 10, samples: 1 }, compatibility: { compatible: true } };
+    }, ...over });
+  return { gemini, sol, stay, price, decide: decideRecorded };
+})();
+
+test("recorded switch e848ea5b: a safety floor overrides a switch that costs twelve times more", () => {
+  assert.equal(recorded.stay.cost.totalUsd.toFixed(8), "0.00189724");
+  assert.equal(recorded.price(recorded.sol, 10890, 0, 163).cost.totalUsd.toFixed(8), "0.02341000");
+  const decision = recorded.decide();
+  assert.equal(decision.approved.model.id, recorded.sol.id);
+  assert.equal(decision.approved.thinkingLevel, "medium");
+  assert.ok(decision.rules.includes("unknown_scope_sensitive_floor") && decision.rules.includes("switch_required_by_constraints"));
+  // The engine cannot argue the floor down, and cheaper economics cannot either.
+  const cheap = recorded.decide({ recommendation: { ...advice, tier: "economy", thinkingLevel: "low" } });
+  assert.equal(cheap.approved.model.id, recorded.sol.id);
+  assert.ok(cheap.rules.includes("tier_override"));
+});
+
+test("with no floor in force the same prices keep the cheap model, unless the engine asks for more quality", () => {
+  const ordinary = { observedScope: { classification: "ordinary", observedActions: 3, opaqueActions: 0 }, tools };
+  const stays = recorded.decide({ ...ordinary, recommendation: { ...advice, tier: "economy", thinkingLevel: "low" } });
+  assert.equal(stays.approved.model.id, recorded.gemini.id);
+  assert.equal(stays.evidence.minimumTier, "economy");
+  const raised = recorded.decide(ordinary);
+  assert.equal(raised.approved.model.id, recorded.sol.id);
+  assert.ok(raised.rules.includes("switch_quality_upgrade"), "an upgrade is never cancelled by cost");
+});
+
+test("step-down needs all three: a released hold, no floor, and positive savings", () => {
+  const { gemini, sol, price } = recorded;
+  const down = (over, warm) => recorded.decide({ previousModel: sol, previousThinkingLevel: "medium", frontierEscalated: true,
+    observedScope: { classification: "ordinary", observedActions: 3, opaqueActions: 0 },
+    recommendation: { ...advice, tier: "economy", thinkingLevel: "low" }, tools: { ...tools, recoveredTestCommands: 1 },
+    assess: (model) => {
+      const stay = warm ? price(sol, 100, 10000, 10) : price(sol, 10000, 0, 100);
+      const proposed = model.id === sol.id ? stay : price(gemini, 10100, 0, 100);
+      const net = stay.cost.totalUsd - proposed.cost.totalUsd;
+      return { economics: { stay, proposed, netSavingsUsd: net, horizon: { netSavingsUsd: net } },
+        budget: new TaskBudget().snapshot(8.5, true), latency: { estimatedMs: 10, samples: 1 }, compatibility: { compatible: true } };
+    }, ...over });
+  const allowed = down({}, false);
+  assert.equal(allowed.approved.model.id, gemini.id);
+  assert.ok(allowed.rules.includes("recovery_observed") && allowed.rules.includes("switch_expected_savings"));
+  const held = down({ tools }, false);
+  assert.equal(held.approved.model.id, sol.id);
+  assert.ok(held.rules.includes("hold_frontier_until_recovery"));
+  const floored = down({ observedScope: { classification: "sensitive", observedActions: 3, opaqueActions: 0 } }, false);
+  assert.equal(floored.approved.model.id, sol.id);
+  assert.ok(floored.rules.includes("sensitive_floor"));
+  const warm = down({}, true);
+  assert.equal(warm.approved.model.id, sol.id, "a warm cache makes staying cheaper");
+  assert.ok(warm.rules.includes("stay_cheaper_or_equal"));
+});
+
+test("an operator pin replaces routing but not the floors or the ceiling", () => {
+  const { gemini, sol } = recorded;
+  const pinned = recorded.decide({ operatorPin: { model: sol, thinkingLevel: "medium" }, reason: "retry",
+    observedScope: { classification: "ordinary", observedActions: 1, opaqueActions: 0 }, tools });
+  assert.deepEqual([pinned.approved.model.id, pinned.approved.thinkingLevel], [sol.id, "medium"]);
+  assert.ok(pinned.rules.includes("operator_model_pin") && pinned.rules.includes("switch_operator_pin"));
+  assert.equal(recorded.decide({ operatorPin: { model: gemini, thinkingLevel: "medium" } }).status, "blocked", "an economy pin cannot pass a protected floor");
+  const broke = recorded.decide({ operatorPin: { model: sol, thinkingLevel: "medium" }, assess: () => ({
+    economics: { stay: null, proposed: { ...recorded.stay, modeledColdCostUsd: 99 }, netSavingsUsd: 0 }, budget: new TaskBudget().snapshot(8.5, true), latency: null }) });
+  assert.equal(broke.status, "blocked");
+  assert.ok(broke.evidence.preDispatch[0].rejectedBy.includes("budget_exceeded"));
 });

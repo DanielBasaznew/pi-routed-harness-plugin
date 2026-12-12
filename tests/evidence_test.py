@@ -1,6 +1,8 @@
 """RESULTS.md must follow from the committed run files and decision records."""
 
+import importlib.util
 import json
+from decimal import Decimal
 from pathlib import Path
 import re
 import statistics
@@ -51,9 +53,43 @@ class Evidence(unittest.TestCase):
                 latencies += [ms for _, _, ms in rows]
             self.assertEqual((sum(run["reward"] for run in runs), calls), expected[:2], label)
             self.assertAlmostEqual(usd, expected[2], places=6)
-            self.assertIn(f"${usd:.5f}", results)
+            self.assertIn(f"${usd:.8f}", results)
             self.assertEqual((statistics.median(latencies), switches, efforts), expected[3:6], label)
             self.assertEqual(sum(run["receipt"]["accountingComplete"] for run in runs), expected[6])
+
+    def test_every_configuration_and_version_reconciles_exactly(self):
+        spec = importlib.util.spec_from_file_location("reconcile_results", ROOT / "scripts/reconcile-results.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sets, results = module.load(), (ROOT / "RESULTS.md").read_text()  # load() fails if a run disagrees with its receipt
+        self.assertEqual({key: sum(task["complete"] for task in tasks.values()) for key, tasks in sets.items()}, {
+            ("Original", "A"): 5, ("Original", "B"): 0, ("Original", "Best"): 5, ("Reproduction", "A"): 5, ("Reproduction", "B"): 1,
+            ("Reproduction", "Best"): 5, ("Best, after fix", "Best"): 5})
+        self.assertIn(f"{module.START}\n{module.table(sets)}\n{module.END}", results)
+        starts = {"Original": "## Original Evaluation (`76a1475`) — Per-Task", "Reproduction": "### Per-Task Results (`reproduction",
+                  "Best, after fix": "| Task | Outcome | Calls, in order"}
+        for (version, config), tasks in sets.items():
+            with self.subTest(version=version, config=config):
+                total = module.total(tasks)
+                self.assertEqual(sum(total["costs"].values()), total["usd"])
+                self.assertEqual(sum(task["usd"] for task in tasks.values()), total["usd"])
+                section = re.split(r"\n(?:---|- \*\*Where|### Ref)", results[results.index(starts[version]):])[0]
+                printed = Decimal(0)
+                for name, task in tasks.items():
+                    row = next(line for line in section.splitlines() if f"`{name}`" in line
+                               and (version == "Best, after fix" or f"| **{config}** |" in line))
+                    tokens = task["tokens"]
+                    self.assertIn(f"{tokens['uncachedInput']:,} / {tokens['cachedInput']:,} / {tokens['output']:,}", row)
+                    printed += Decimal(re.search(r"\$(\d\.\d{8})", row)[1])
+                self.assertEqual(printed, total["usd"], "the printed task costs add up to the printed total")
+
+    def test_the_one_recorded_switch_put_safety_before_cost(self):
+        path = ROOT / "traces/best-after-fix/nesquena__hermes-webui-330_interface.jsonl"
+        call = next(row for row in map(json.loads, path.read_text().splitlines()) if row.get("id") == "e848ea5b")
+        self.assertEqual((call["call"], call["previous"], call["selected"], call["scope"]), (6, "gemini@low", "sol@medium", "unknown"))
+        self.assertEqual((f"{call['stay']['usd']:.5f}", f"{call['switch']['usd']:.5f}"), ("0.00190", "0.02341"))
+        self.assertLess(call["netUsd"]["nextCall"], 0)
+        self.assertEqual(call["rules"], ["unknown_scope_sensitive_floor", "switch_required_by_constraints"])
 
 
 if __name__ == "__main__":

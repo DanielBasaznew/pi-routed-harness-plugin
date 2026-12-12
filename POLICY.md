@@ -15,8 +15,8 @@ The file for evaluation runs is [benchmark-practice-policy.json](benchmark-pract
 | When does it step down? | When the failing test passes and nothing else is open. Also when the frontier model was used only because the scope was unknown, and the scope is then verified as ordinary. In both cases only if the provider accepts the conversation and the cheaper choice saves money. |
 | When does it never switch? | On a retry, when the policy file disallows switches, and in pinned runs. |
 | What if a provider is busy? | It spaces requests below the configured limits, waits at most 60 seconds, and retries a failed request at most twice. |
-| How do I turn it off? | In `auto` mode, `/route off` returns Pi to one pinned model. Coding mode refuses that command: end the session and start Pi without `routed-harness`. |
-| What happens to long sessions? | Routed sessions cancel compaction, so the conversation is never summarized. |
+| How do I turn it off? | `/route off`. In `auto` mode Pi switches to one pinned model. In coding mode every later call uses the pinned frontier model at medium effort; no engine is asked, and the budget, floors, turn and file limits still apply. |
+| What happens to long sessions? | Pi compacts them. The plugin writes the summary without a model call, keeps the evidence of dropped failures and edits, and prices the next call as if nothing were cached. |
 
 A test that fails before any edit is the bug being reproduced, so it does not step up. Text in the task can raise the tier; it can never lower it below these floors.
 
@@ -24,13 +24,25 @@ A test that fails before any edit is the bug being reproduced, so it does not st
 
 [policy.json](policy.json) (0.3.0) is the safe default that ships without prices, so it never dispatches actively. The rules below are the same code for every policy file; pacing, retries and the output cap apply only when the file contains `rateLimits`, `retry` and `reservation`. The candidate pool is GPT-6.2 Sol via Codex OAuth and Gemini 3.5 Flash-Lite via the Google Developer API. The tiers are configured, and accepted thinking levels come from the installed model registry. The shipped file has no billing rate cards, established latency baselines, task ceiling, or latency target. Use `ROUTED_HARNESS_POLICY` to provide an operator file.
 
+## Which rule wins
+
+| Layer | Question | Can cost change it? |
+|---|---|---|
+| 1. Minimum floor | Which tier and effort are allowed at all? Set by protected or unknown scope, failed tests after edits, regressions and repeated edits. | No. Models below the floor are removed before any price is compared. |
+| 2. Mandatory escalation | Is the current model now below the floor? Then it must switch (`switch_required_by_constraints`). | No. The cost is recorded. If the stronger model breaks a hard limit (task ceiling, latency target, rate limit), the call is blocked, never sent to the weaker one. |
+| 3. Quality upgrade | Does the engine ask for the stronger tier without a floor? (`switch_quality_upgrade`) | No, apart from the same hard limits. |
+| 4. Step-down | Has the hold on the frontier model ended? Either a failing test now passes with nothing open, or a scope-only hold was verified as ordinary. | This only *permits* a cheaper model. It does not choose one. |
+| 5. Cache economics | For a permitted move to an equal or cheaper choice, is it cheaper after losing the cache? If not, it stays (`stay_cheaper_or_equal`). | Yes. This is the only layer where savings decide. |
+
+Example, decision `e848ea5b` ([trace](traces/best-after-fix/nesquena__hermes-webui-330_interface.jsonl), call 6): staying on Gemini was estimated at $0.00190 and switching to Sol at $0.02341. A denied search had made the scope unknown, so layer 1 removed Gemini and layer 2 switched. `tests/policy.test.mjs` replays it and shows that with the same prices and no floor, the cheap model stays.
+
 ## Decision order
 
 1. Require a valid versioned configuration, a recommendation, and valid observed tool counters. Missing or invalid input produces a blocked decision.
 2. Consider only physical models on the allowlist that Pi can find and has authentication configured for. The operator assigns the capability tier. The policy checks Pi's model-specific supported thinking levels.
 3. Apply the configured minimum tier. Work scoped under `payments` or `auth` must use at least the frontier tier and medium thinking. Match whole path segments. Unknown, empty, or invalid scope receives the same floor.
 4. Raise the minimum tier to frontier for an unresolved failed test command after edits, a newly introduced regression, repeated failures without progress, or three edits to one file since its last passing run (while allowing verified `pre_edit_reproduction` and `environment_failure` outcomes to stay on the current eligible tier unless other floors forbid it). During a continuation, hold an escalated frontier tier until a previously failing test command succeeds and no observed failures remain open. In a coding task the hold also ends when scope is verified as ordinary, no failures are open, and the frontier tier came from the scope floor rather than an escalation (`coding_scope_verified`). Either way a downgrade needs the other floors to allow it.
-5. Keep the previous model on any permitted retry or no-switch operation. Block direct requests, automatic compaction, branch summaries and cache warming in active mode. If a lock conflicts with an eligibility rule, block.
+5. Keep the previous model on any permitted retry or no-switch operation. Block direct requests, branch summaries and cache warming in active mode. Compaction is allowed and makes no model call. If a lock conflicts with an eligibility rule, block.
 6. Check the remaining candidates against provider-history compatibility, switching costs, the task budget, and the latency target. Switches into Gemini 3+ when retained assistant `toolCall` turns come from another provider/model or lack valid per-model `thoughtSignature` bytes fail pre-dispatch with `provider_history_incompatible` (without fabricating signatures or mutating history); compatible alternatives are evaluated through the same gate, valid Gemini-to-GPT upward switches remain allowed, and fresh-context `/delegate` plans carry zero parent tool-call history. A switch with unknown economics is ineligible. A feasible stay wins when switching saves nothing. If staying cannot satisfy the constraints, a priced switch may cost more. A move to a higher tier for quality is priced and logged but never cancelled because of cost. Block when no candidate satisfies the constraints.
 7. Prefer the advised tier and then the prior model within that tier, subject to these checks. Use the advised thinking level when supported, then the lowest supported level above it, then the highest below it that still meets the floor.
 

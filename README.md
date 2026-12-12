@@ -66,7 +66,7 @@ This repository contains no forked router code; Pi is an npm dependency and its 
 
 ## Commands and modes
 
-- `/route` explains the last decision. In `auto` mode, `/route off` pins the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. Coding mode refuses it: restart Pi without `routed-harness` ([known gaps](KNOWN_GAPS.md#turning-routing-off-and-everyday-use)). The receipt at the end of a task gives the model mix, cost, cache hit rate and the pinned-A estimate.
+- `/route` explains the last decision. `/route off` stops routing and pins the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. In `auto` mode Pi switches to that model. In coding mode every further call uses it at medium effort, while the budget, turn, journal and file limits stay in force; pass it before the task: `pi ... "/route off" "<task>"`. An economy pin is refused in coding mode. The receipt at the end of a task gives the model mix, cost, cache hit rate and the pinned-A estimate.
 - `/delegate {...}` plans one fresh-context subtask from a JSON specification. The child gets no tools and no parent messages. See [DESIGN.md](DESIGN.md).
 - `ROUTED_HARNESS_ENGINE` selects `rules`, `weighted` or `jev`. `ROUTED_HARNESS_POLICY`, `ROUTED_HARNESS_TRACE` and `ROUTED_HARNESS_LEDGER_DIR` name the policy file, the trace and the journal directory.
 - Routing is off by default. The shipped [policy.json](policy.json) has no prices, so it never dispatches actively.

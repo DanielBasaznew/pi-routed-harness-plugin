@@ -2,7 +2,7 @@
 
 ## Size of this submission
 - The first submission ([commit `80c0806`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/tree/80c0806a3301aa628f87e4b599c6995cf07012e5)) was about 3.9 million tokens, over the grader's 300,000 limit. `runs/` and `traces/` are now [compact copies](runs/README.md#these-are-compact-copies). Every Best decision is kept, but full Harbor results, verifier logs, ledgers, the per-decision A and B traces and most practice evidence are only in that commit.
-- The test suite was cut from 171 Node and 55 Python tests to 109 and 19. Long end-to-end cases went first. These now have no automated test here: the `jev` engine, hosted `/delegate`, the fixed two-model probe, forecasts over several calls, most `task_patch`, `task_list` and `task_test` output cases, and the one-off practice and evaluation runners, which were removed with their tests. Plugin code in `src/` is unchanged since the last evaluation.
+- The test suite was cut from 171 Node and 55 Python tests to 119 and 21. Long end-to-end cases went first. These now have no automated test here: the `jev` engine, hosted `/delegate`, the fixed two-model probe, forecasts over several calls, most `task_patch`, `task_list` and `task_test` output cases, and the one-off practice and evaluation runners, which were removed with their tests. Plugin code in `src/` was last evaluated at `cf3859d`; compaction and the coding-mode off switch were added later and have not been evaluated.
 - `package-lock.json` was removed. `.npmrc` limits npm to packages published before the lock file was made. On 2026-12-12 that gave the same 121 packages, with the same versions and checksums. It relies on the npm registry keeping them; the [README](README.md#install-and-run) shows how to restore the lock file.
 
 ## Evaluation
@@ -30,12 +30,15 @@
 - Scope is strict. A repository containing an `auth` folder, or a symbolic link in its source folders, uses the frontier model throughout. In the first evaluation Best used Sol for every call on all five tasks. In "Best, after fix" two tasks started on Gemini; one denied search then moved `hermes-webui` to Sol for good.
 
 ## Turning routing off and everyday use
-- **`/route off` does not work in coding mode.** It pins one model in `routed-harness/auto` only. In `routed-harness/coding`, the mode used for every A, B and Best run, it is refused with "Coding mode requires shared routing policy." To stop routing there, end the session and start Pi with a normal model and without `routed-harness`. The brief asks for one command that turns routing off, so this requirement is only partly met.
+- `/route off` now works in coding mode. It pins GPT-6.2 Sol at medium effort for every later call, and budget, turn and file limits still apply. **This was added after every recorded run**, so it is proven offline only: real Pi 1.8.0 with the network replaced.
+- A coding session handles one task and takes the command as its first prompt (`pi ... "/route off" "<task>"`). `ROUTED_HARNESS_PIN` cannot name the economy model in coding mode, because protected work may appear at any step.
 - **There is no routed mode for everyday interactive coding.** `coding` runs only in Pi's print mode or through Harbor, with a task manifest. `auto` is an integration probe that can read only `README.md`. Engineers could not use the plugin for normal work as it stands.
 
 ## Compaction
-- **Routed sessions cancel compaction** (`session_before_compact` in `src/index.ts`), in both `auto` and `coding`. The plugin avoids the cache reset instead of managing it, so a long session would reach the context limit rather than be summarized.
-- This is why no compaction appears in any run. The code that clears cache assumptions after one is tested offline only and cannot run in a routed session today.
+- Routed sessions now compact. **This was added after every recorded run**: until commit `5d405c3` the plugin cancelled compaction, so no run contains one. It is proven offline only: real Pi triggers it, saves it and continues the task.
+- The plugin writes the summary itself by extracting requests, tool calls, failures and notes. That costs nothing and needs no model, but it is not a model-written summary. Reasoning and file contents are dropped, so the agent may have to read files again.
+- Evidence from dropped messages is kept in memory only. After a restart, protected-work scope starts as unknown again, which is the cautious side.
+- Branch summaries (`/tree`) are still cancelled in routed sessions.
 
 ## Estimates
 - Before-call estimates were 43% above the cost priced from reported usage over 47 practice calls. Expected output and early cache misses are the main causes. In "Best, after fix" they were 82% above over 98 calls. In the reproduction (older code, policy 0.3.0) they were far worse: $4.20 estimated against $0.72, or 5.8 times the cost, and too high on all 109 calls. That version estimated prompts at about twice their real size (2.80 million tokens against 1.39 million), priced the excess as uncached input, and assumed 512 output tokens for every call (146 on average).

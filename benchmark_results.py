@@ -3,6 +3,7 @@
 import json
 import statistics
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 
@@ -11,6 +12,63 @@ PINNED = {"A": ("openai-codex/gpt-6.2-sol", "medium"), "B": ("google/gemini-3.5-
 
 INFRASTRUCTURE_STATUSES = frozenset({"rate_limited", "provider_unavailable"})
 SCORED_OUTCOMES = frozenset({"passed", "failed"})
+
+
+# Published name of each token bucket, its name in the trace, and the rate-card field that prices it.
+BUCKETS = (("uncachedInput", "input", "input"), ("cachedInput", "cacheRead", "cacheRead"),
+           ("cacheWrites", "cacheWrite", "cacheWrite"), ("output", "output", "output"))
+RATES = {card["model"]: {field: Decimal(str(card[field])) for _, _, field in BUCKETS}
+         for card in json.loads((Path(__file__).parent / "benchmark-practice-policy.json").read_text())["rateCards"]}
+
+
+def bucket_costs(model, usage):
+    """Exact reference cost of each bucket. Whole tokens times published rates need no rounding, so sums always agree."""
+    return {name: Decimal(int(usage.get(field) or 0)) * RATES[model][rate] / 1_000_000 for name, field, rate in BUCKETS}
+
+
+def money(value):
+    """Every published amount has the same eight decimals, which is exact for these rates."""
+    text = f"{value:.8f}"
+    if Decimal(text) != value:
+        raise ValueError("A reference cost does not fit eight decimals exactly.")
+    return text
+
+
+def add_buckets(rows):
+    rows = list(rows)
+    return {name: sum((row[name] for row in rows), type(rows[0][name])(0) if rows else 0) for name, _, _ in BUCKETS}
+
+
+def reconcile(dispatches, receipt, outside_usage):
+    """Compare the receipt with its own calls and delegated children. Any other spending shows up as a mismatch, never as a guess."""
+    observed = [(d["model"], d["usage"]) for d in dispatches if isinstance(d.get("usage"), dict)]
+    used = observed + outside_usage
+    tokens = {name: sum(int(usage.get(field) or 0) for _, usage in used) for name, field, _ in BUCKETS}
+    problems = []
+    unpriced = sorted({model for model, _ in used if model not in RATES})
+    costs = None
+    if unpriced:
+        problems.append("no_published_rate")
+    else:
+        costs = add_buckets(bucket_costs(model, usage) for model, usage in used) if used else {name: Decimal(0) for name, _, _ in BUCKETS}
+        for dispatch in dispatches:
+            if isinstance(dispatch.get("usage"), dict) and dispatch["referenceUsd"] is not None and abs(
+                    sum(bucket_costs(dispatch["model"], dispatch["usage"]).values()) - Decimal(str(dispatch["referenceUsd"]))) > Decimal("1e-9"):
+                problems.append("call_cost_mismatch")
+                break
+    if receipt:
+        recorded = receipt["budget"]["tokens"]
+        if any(tokens[name] != recorded[field] for name, field, _ in BUCKETS):
+            problems.append("token_mismatch")
+        reference = (receipt.get("referenceBudget") or {}).get("estimatedUsd")
+        if costs and reference is not None and abs(sum(costs.values()) - Decimal(str(reference))) > Decimal("1e-9"):
+            problems.append("cost_mismatch")
+    return {"tokens": tokens, "costs": costs, "problems": problems,
+            "callsWithoutUsage": sum(not isinstance(d.get("usage"), dict) for d in dispatches), "outsideParentCalls": len(outside_usage)}
+
+
+def publish_costs(costs):
+    return {**{name: money(value) for name, value in costs.items()}, "total": money(sum(costs.values()))} if costs else None
 
 
 def classify_outcome(receipt, error, reward):
@@ -131,7 +189,14 @@ def summarize_trial(result_path, mode):
     reward = ((native.get("verifier_result") or {}).get("rewards") or {}).get("reward")
     if native.get("reward_valid") is False:
         reward = None
+    outside = [(f'{chosen["provider"]}/{chosen["id"]}', row["usage"]) for row in rows
+               if row["type"] == "subtask" and isinstance(row.get("usage"), dict)
+               and isinstance(chosen := (row.get("selected") or {}).get("model"), dict)]
+    outside += [(row["model"], row["usage"]) for row in rows
+                if row["type"] == "classifier_usage" and isinstance(row.get("usage"), dict)]
+    check = reconcile(dispatches, receipt, outside)
     accounting_complete = bool(receipt and receipt["accountingComplete"] and ledger_complete
+                               and not check["problems"]
                                and not any(row["type"] == "call_unobserved" for row in rows))
     error = native.get("exception_info")
     switch_dispatches = [d for d in dispatches if d["transition"] == "model_switch"]
@@ -145,6 +210,9 @@ def summarize_trial(result_path, mode):
         "tokens": {"uncachedInput": tokens["input"], "cachedInput": tokens["cacheRead"],
                    "output": tokens["output"], "cacheWrites": tokens["cacheWrite"]} if tokens else None,
         "referenceUsd": (receipt.get("referenceBudget") or {}).get("estimatedUsd") if receipt else None,
+        "costUsd": publish_costs(check["costs"]) if receipt else None,
+        "reconciliation": {"exact": bool(receipt) and not check["problems"], "problems": check["problems"],
+                           "callsWithoutUsage": check["callsWithoutUsage"], "outsideParentCalls": check["outsideParentCalls"]},
         "predictedCacheLoss": {
             "confirmedMonetaryLoss": False,
             "basis": "pre_dispatch_estimate_unconfirmed",
@@ -174,6 +242,22 @@ def summarize_trial(result_path, mode):
     }
 
 
+def summarize_totals(rows):
+    """Aggregates are sums of the published task rows. Missing usage is counted and makes the total a lower bound."""
+    known = [row for row in rows if row.get("tokens") and row.get("costUsd")]
+    tokens = add_buckets(row["tokens"] for row in known)
+    costs = add_buckets({name: Decimal(row["costUsd"][name]) for name, _, _ in BUCKETS} for row in known) if known else None
+    complete = bool(rows) and all(row.get("accountingComplete") for row in rows)
+    passed = sum(row["outcome"] == "passed" for row in rows)
+    prompt = tokens["uncachedInput"] + tokens["cachedInput"] + tokens["cacheWrites"]
+    return {"tokens": tokens if known else None, "costUsd": publish_costs(costs),
+            "basis": "published_reference_estimate", "accountingComplete": complete,
+            "lowerBound": not complete, "tasksWithUsage": len(known),
+            "tasksComplete": sum(bool(row.get("accountingComplete")) for row in rows), "tasks": len(rows),
+            "cacheHitRate": round(tokens["cachedInput"] / prompt, 12) if prompt else None,
+            "costPerPassedTaskUsd": f"{sum(costs.values()) / passed:.8f}" if passed and complete and costs else None}
+
+
 def write_summary(jobs: Path, task_ids, mode):
     expected = set(task_ids)
     rows = {}
@@ -187,6 +271,7 @@ def write_summary(jobs: Path, task_ids, mode):
     summary = {"mode": mode, "tasks": [rows.get(task_id, {"taskId": task_id, "mode": mode,
                "outcome": "missing", "accountingComplete": False}) for task_id in task_ids]}
     summary["counts"] = summarize_counts(summary["tasks"])
+    summary["totals"] = summarize_totals(summary["tasks"])
     plan_path = jobs / "benchmark-plan.json"
     if plan_path.is_file():
         summary["provenance"] = json.loads(plan_path.read_text())

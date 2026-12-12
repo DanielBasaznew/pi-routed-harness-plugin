@@ -76,6 +76,8 @@ export interface PolicyInput {
   resolvedCodingScope?: boolean;
   frontierEscalated?: boolean;
   benchmarkPin?: { model: ModelRef; thinkingLevel: ModelThinkingLevel };
+  /** Set by /route off in a coding task. Only this model may run, and every floor and the cost ceiling still apply to it. */
+  operatorPin?: { model: ModelRef; thinkingLevel: ModelThinkingLevel };
   assess?: (model: PolicyModel, thinkingLevel: ModelThinkingLevel) => PreDispatchEvidence;
   enforce?: { journalEnabled: boolean; boundedTransport: boolean; referenceProbe?: boolean; referenceCoding?: boolean; codingTask?: boolean };
 }
@@ -305,6 +307,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   else if (input.observedScope?.classification === "unknown" && evidence.scope !== "sensitive") evidence.scope = "unknown";
   else if (input.enforce?.codingTask && input.observedScope?.classification === "ordinary") evidence.scope = "ordinary";
   const pin = input.enforce?.codingTask ? input.benchmarkPin : undefined;
+  const operatorPin = input.enforce?.codingTask && !pin ? input.operatorPin : undefined;
   if (!pin && evidence.scope !== "ordinary") {
     rules.push(evidence.scope === "unknown" ? "unknown_scope_sensitive_floor" : "sensitive_floor");
     if (tierRank[config.sensitive.minimumTier] > tierRank[minimumTier]) minimumTier = config.sensitive.minimumTier;
@@ -352,10 +355,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     }
   }
   if (pin) rules.push("benchmark_model_pin");
+  if (operatorPin) rules.push("operator_model_pin");
   evidence.minimumTier = pin ? null : minimumTier;
   evidence.minimumThinking = pin ? null : minimumThinking;
 
-  const locked = input.reason === "retry" || input.reason === "direct" || (!config.allowModelSwitches && previousKey !== null);
+  const locked = !operatorPin && (input.reason === "retry" || input.reason === "direct" || (!config.allowModelSwitches && previousKey !== null));
   if (locked) rules.push("model_switch_locked");
   const available = new Map(input.availableModels.map((model) => [modelKey(model), model]));
   const eligible = config.models.flatMap((model) => {
@@ -363,10 +367,12 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     if (pin) return modelKey(model) === modelKey(pin.model) && runtime?.thinkingLevels.includes(pin.thinkingLevel)
       ? [{ model, thinkingLevel: pin.thinkingLevel }] : [];
     if (!runtime || tierRank[model.tier] < tierRank[minimumTier]) return [];
+    if (operatorPin && modelKey(model) !== modelKey(operatorPin.model)) return [];
     const supported = levels.filter((level, index) =>
       index >= levels.indexOf(minimumThinking) && runtime.thinkingLevels.includes(level));
     if (!supported.length) return [];
-    const thinkingLevel = supported.find((level) => levels.indexOf(level) >= levels.indexOf(recommendation.thinkingLevel))
+    const wanted = operatorPin?.thinkingLevel ?? recommendation.thinkingLevel;
+    const thinkingLevel = supported.find((level) => levels.indexOf(level) >= levels.indexOf(wanted))
       ?? supported[supported.length - 1]!;
     return [{ model, thinkingLevel }];
   });
@@ -411,7 +417,8 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     if (pacing && (pacing.impossible || pacing.waitMs > (config.retry?.maxWaitMs ?? 0))) {
       rejectedBy.push(pacing.impossible ? "request_exceeds_rate_limit" : "rate_limit_wait_exceeded");
     }
-    if (config.latencyTargetMs !== null) {
+    // The latency target chooses between models. A pinned operator has no alternative, so it does not stop the task.
+    if (config.latencyTargetMs !== null && !operatorPin) {
       const latency = assessment?.latency?.estimatedMs;
       if (typeof latency !== "number" || !Number.isFinite(latency) || latency < 0) rejectedBy.push("latency_unknown");
       else if (latency > config.latencyTargetMs) rejectedBy.push("latency_exceeded");
@@ -436,7 +443,9 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     const switchSavings = horizonOrSingleSavings(chosen.assessment?.economics);
     // Savings gate only discretionary moves to an equal or cheaper tier. Raising the tier for quality is never cancelled by cost.
     const upgrade = Boolean(previous && tierRank[chosen.choice.model.tier] > tierRank[previous.tier]);
-    if (upgrade) {
+    if (operatorPin) {
+      rules.push("switch_operator_pin");
+    } else if (upgrade) {
       rules.push(tierRank[minimumTier] > tierRank[previous!.tier] ? "switch_required_by_constraints" : "switch_quality_upgrade");
     } else if (stay && (switchSavings === null || switchSavings <= 0)) {
       chosen.rejectedBy.push("stay_cheaper_or_equal");
@@ -450,7 +459,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   const stayEconomics = chosen.assessment?.economics.stay;
   const warmStay = Boolean(stayEconomics && stayEconomics.tokens.cacheRead > 0);
   const effortSavings = horizonOrSingleSavings(chosen.assessment?.economics);
-  if (!pin && previousKey !== null && chosen.key === previousKey && previousThinking !== null && !escalationFailure
+  if (!pin && !operatorPin && previousKey !== null && chosen.key === previousKey && previousThinking !== null && !escalationFailure
     && levels.indexOf(chosen.choice.thinkingLevel) < levels.indexOf(previousThinking)
     && warmStay && typeof effortSavings === "number" && Number.isFinite(effortSavings) && effortSavings <= 0) {
     const runtime = available.get(previousKey);
@@ -472,6 +481,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   const overridden = !pin && (approved.model.tier !== recommendation.tier || approved.thinkingLevel !== recommendation.thinkingLevel);
   return { ...base, dispatchReady: Boolean(input.enforce), status: overridden ? "overridden" : "approved", approved,
     explanation: pin ? "The fixed benchmark model and effort passed dispatch admission."
+      : operatorPin ? "Routing is off. The pinned model passed the safety and budget checks."
       : incompatibleReasons.length ? `Policy selected an eligible compatible model after rejecting incompatible history (${incompatibleReasons.join("; ")}).`
       : overridden ? "Policy changed the advised tier or effort to an eligible choice."
       : "The advised tier and effort have an eligible choice under the implemented rules." };

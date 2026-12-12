@@ -69,6 +69,7 @@ def receipt(record):
     keep = ("status", "modelMix", "accountingComplete", "cacheHitRate", "actualBillingUsd", "pinnedA")
     out = {key: record[key] for key in keep}
     out.update(referenceUsd=record["budget"]["referenceEstimatedUsd"], tokens=usage(record["budget"]["tokens"]),
+               cacheWrites=record["budget"]["tokens"]["cacheWrite"],
                unknownCalls=record["budget"]["unknownCalls"], turns=record["codingLimits"]["turns"])
     life = record.get("delegationLifecycle")
     if life:
