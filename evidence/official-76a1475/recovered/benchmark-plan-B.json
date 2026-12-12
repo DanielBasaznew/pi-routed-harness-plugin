@@ -1,0 +1,67 @@
+{
+  "mode": "B",
+  "engine": "weighted",
+  "classifierProvider": null,
+  "policySha256": "314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8",
+  "sourcePolicySha256": "32257e7881f657a033a409a2c293d12a417c6d66c4299f9977ce46511098734c",
+  "sourcePolicyPath": "benchmark-tuning-policy.json",
+  "dockerSeccompSha256": "0ea29991ecf82375006a1ff508e3dab2fe55e4fd2cb8977baed7f860efe8e986",
+  "manifests": {
+    "nesquena__hermes-webui-330_interface": "5fe2296666d1eb7842ba2faefb1211ce1abfb9b1c40ad8e18f55d8f268da6c3c",
+    "pyinfra-dev__pyinfra-1679_interface": "34d6574dcd91f0920c18f73d49a5216a2774df80eca769d3fdfc957f6b304157",
+    "copier-org__copier-2646": "5128115884aa326400745a5c75ac451b2b36794d0cc6df3de61a29c1afcc1365",
+    "olofk__fusesoc-776_interface": "7247fcbf8768f72acd1d93468f34c5a8dfb862990ef170cbd07a06b8f29eab4e",
+    "sigma67__ytmusicapi-909_interface": "70ba46cdc582af41ff095317c012ddbfa398a07d81e169871352929032b2daaf"
+  },
+  "taskConfigs": {
+    "nesquena__hermes-webui-330_interface": "74f6db9c092d8e419fd5a40de387c6152853a4a7dbbb69778b6ccde71dd2cf7f",
+    "pyinfra-dev__pyinfra-1679_interface": "435fcc6e3c272f63b35117febc7ee01f7d1187d1cad11acf848a01116a9ab1b3",
+    "copier-org__copier-2646": "345a97765ae37468fc301069ee475659fcbaebbf0130681948eaba0da62e9741",
+    "olofk__fusesoc-776_interface": "6c76667aa0140b7147d94fbbe72745744da93eb8b76aeabd4894e1c1a5b31e8c",
+    "sigma67__ytmusicapi-909_interface": "7c8132d065a41a2096eafcbd17efc8960efa392d957b59104883584157920ce7"
+  },
+  "codeRevision": {
+    "gitHead": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+    "gitDirty": true,
+    "runtimeSha256": "06571172d968f4dcf08347b74b6d743ae65f46a205a7f47da87a5234a04adaec",
+    "files": {
+      "benchmark_config.py": "cbbac3d1b8f2fb92ac14e2bb0e90571ffb8bda8ac409a4a38c899b2d6e840b0b",
+      "benchmark_results.py": "4e45d8c7a9c567016a8c00603120bb8cb3d59aab5703d922ac6bf5b69e667ed5",
+      "harbor_adapter.py": "2ccdcff46fb5ede4c72abe24d64e365dc7c8f4fe941b90c727f47f70ce91c0f6",
+      "harbor_credentials.py": "ffa9889123a9887b7aa3e524eceb172d962bfc500dc2791a684c82de8097a198",
+      "scripts/harbor-benchmark.py": "66ddaf0e324967f7379b6b5dd370e28f47e11b853013ae45570a85d7d77963ed",
+      "src/coding-task.ts": "7fa31f0fadeceb2625be7227cd9ecbdd80cb5e8718c4e8346bf8f97a33828edf",
+      "src/cost.ts": "36cd7114ccf0d5697516813c9f8513570f6954ef2e3edb6120d3d59baf6716e3",
+      "src/engines.ts": "c00cb4e7b2501a7236c92052a13ff80e9abafd6d89d3a2505d911acb25d974ba",
+      "src/harbor-test-seccomp.ts": "1be42a321cf46a7d99706d8ab7441f9a6e258390cfcb0856d4c6af076b3155d3",
+      "src/index.ts": "5ad9106a495940885268f1cf6a224aeb2b9f06b8b5f6a945c3514bb741dc702e",
+      "src/jev.ts": "69b8f051f594ce85904ea4f680d1ba630bcc8269767b039bb4a761aef26caae5",
+      "src/ledger-journal.ts": "2fd4ecd83a50c83a269735973bc6ca9d9a30684b704d104a4b055aa05b075bee",
+      "src/policy.ts": "bc19b0c43edb814a1483ec8805eb8da38d35e0914d9815e49eb8976fcb88b7e3",
+      "src/probe-task.ts": "554a86d6b6516964e06aeb7ceea66fa15fbc6a2222b5f649d9231a69e4d2a68a",
+      "src/provider-history.ts": "f88d64f9ce624b6c2dc17d9cca28324046f62a79315fd3baf13d26aed2b0f31b",
+      "src/routing-context.ts": "2fce91f801589b0a1055dd766b5124d6eb0601e7424da17f0346df8b6052ff5f",
+      "src/scope.ts": "54756a58309c63d137346fd1fe17682a8d1801fa2ff75ee818e71999354a5da9",
+      "src/subtask.ts": "fac7f605a461e1600fa751d542427f6ca4e7ac70f13bd7596cac3cd2cde29b64"
+    }
+  },
+  "provenanceFiles": {
+    "policy": "provenance/policy.json",
+    "sourcePolicy": "provenance/source-policy.json",
+    "seccomp": "provenance/seccomp.json",
+    "manifests": {
+      "nesquena__hermes-webui-330_interface": "provenance/manifests/nesquena__hermes-webui-330_interface.json",
+      "pyinfra-dev__pyinfra-1679_interface": "provenance/manifests/pyinfra-dev__pyinfra-1679_interface.json",
+      "copier-org__copier-2646": "provenance/manifests/copier-org__copier-2646.json",
+      "olofk__fusesoc-776_interface": "provenance/manifests/olofk__fusesoc-776_interface.json",
+      "sigma67__ytmusicapi-909_interface": "provenance/manifests/sigma67__ytmusicapi-909_interface.json"
+    },
+    "taskConfigs": {
+      "nesquena__hermes-webui-330_interface": "provenance/task-configs/nesquena__hermes-webui-330_interface.toml",
+      "pyinfra-dev__pyinfra-1679_interface": "provenance/task-configs/pyinfra-dev__pyinfra-1679_interface.toml",
+      "copier-org__copier-2646": "provenance/task-configs/copier-org__copier-2646.toml",
+      "olofk__fusesoc-776_interface": "provenance/task-configs/olofk__fusesoc-776_interface.toml",
+      "sigma67__ytmusicapi-909_interface": "provenance/task-configs/sigma67__ytmusicapi-909_interface.toml"
+    }
+  }
+}

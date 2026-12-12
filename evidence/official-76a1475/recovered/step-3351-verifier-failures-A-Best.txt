@@ -1,0 +1,75 @@
+Command exited with code 0.
+
+Command output:
+=== VERIFIER DETAILS (A) ===
+copier-org__copier-2646__txTSdQx -> ============================== 7 passed in 55.79s ==============================
+   SWE-rebench results:
+nesquena__hermes-webui-330_inter__boyXtiA -> tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_1_and_chat_ready_marks_completed FAILED [ 25%]
+   tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_true_and_chat_ready_marks_completed FAILED [ 50%]
+   tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_yes_and_chat_ready_marks_completed FAILED [ 75%]
+   tests/test_sprint39.py::TestApplyOnboardingKeySync::test_api_key_set_in_os_environ_after_apply FAILED [ 87%]
+   FAILED tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_1_and_chat_ready_marks_completed
+   FAILED tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_true_and_chat_ready_marks_completed
+   FAILED tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_yes_and_chat_ready_marks_completed
+   FAILED tests/test_sprint39.py::TestApplyOnboardingKeySync::test_api_key_set_in_os_environ_after_apply
+   ========================= 4 failed, 4 passed in 1.13s ==========================
+   SWE-rebench results:
+   FAILED
+olofk__fusesoc-776_interface__RMXvXCe -> tests/test_coremanager.py::test_export FAILED                            [ 20%]
+   E   RuntimeError: Failed to download 'https://github.com/bmartini/verilog-arbiter/archive/b79f89e17f0be3b70a513c1a0b456f734a79273a.tar.gz'. '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)'
+   /testbed/fusesoc/provider/github.py:40: RuntimeError: Failed to download 'https://github.com/bmartini/verilog-arbiter/archive/b79f89e17f0be3b70a513c1a0b456f734a79273a.tar.gz'. '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)'
+   FAILED tests/test_coremanager.py::test_export - RuntimeError: Failed to downl...
+   ========================= 1 failed, 14 passed in 1.81s =========================
+   SWE-rebench results:
+   FAILED
+pyinfra-dev__pyinfra-1679_interf__Jff8ch9 -> tests/test_connectors/test_sshuserclient.py::TestSSHUserConfig::test_proxyjump_propagates_connecttimeout FAILED [ 92%]
+   FAILED tests/test_connectors/test_sshuserclient.py::TestSSHUserConfig::test_proxyjump_propagates_connecttimeout
+   ========================= 1 failed, 12 passed in 2.14s =========================
+   SWE-rebench results:
+   FAILED
+sigma67__ytmusicapi-909_interfac__2mMJtQx -> FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[de] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[es] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[zh_TW] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[cs] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[hi] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[en] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[nl] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[it] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[fr] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   ======= 20 failed, 5 passed, 14 errors, 20 retried in 203.11s (0:03:23) ========
+   SWE-rebench results:
+   FAILED
+=== VERIFIER DETAILS (Best) ===
+copier-org__copier-2646__4cwrXtN -> ============================== 7 passed in 50.47s ==============================
+   SWE-rebench results:
+nesquena__hermes-webui-330_inter__vs4weRw -> tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_unset_leaves_default_false FAILED [ 62%]
+   tests/test_sprint39.py::TestApplyOnboardingKeySync::test_api_key_set_in_os_environ_after_apply FAILED [ 87%]
+   FAILED tests/test_sprint39.py::TestSkipOnboardingEnvVar::test_skip_env_unset_leaves_default_false
+   FAILED tests/test_sprint39.py::TestApplyOnboardingKeySync::test_api_key_set_in_os_environ_after_apply
+   ========================= 2 failed, 6 passed in 1.28s ==========================
+   SWE-rebench results:
+   FAILED
+olofk__fusesoc-776_interface__RCh9FUe -> tests/test_coremanager.py::test_export FAILED                            [ 20%]
+   E   RuntimeError: Failed to download 'https://github.com/bmartini/verilog-arbiter/archive/b79f89e17f0be3b70a513c1a0b456f734a79273a.tar.gz'. '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)'
+   /testbed/fusesoc/provider/github.py:40: RuntimeError: Failed to download 'https://github.com/bmartini/verilog-arbiter/archive/b79f89e17f0be3b70a513c1a0b456f734a79273a.tar.gz'. '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)'
+   FAILED tests/test_coremanager.py::test_export - RuntimeError: Failed to downl...
+   ========================= 1 failed, 14 passed in 2.51s =========================
+   SWE-rebench results:
+   FAILED
+pyinfra-dev__pyinfra-1679_interf__t5kd6QB -> tests/test_connectors/test_sshuserclient.py::TestSSHUserConfig::test_proxyjump_propagates_connecttimeout FAILED [ 92%]
+   FAILED tests/test_connectors/test_sshuserclient.py::TestSSHUserConfig::test_proxyjump_propagates_connecttimeout
+   ========================= 1 failed, 12 passed in 0.74s =========================
+   SWE-rebench results:
+   FAILED
+sigma67__ytmusicapi-909_interfac__6grCfgU -> FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[cs] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[it] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[tr] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[zh_TW] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[zh_CN] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[de] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[ja] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[es] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   FAILED tests/mixins/test_playlists.py::TestPlaylists::test_get_playlist_languages[fr] - requests.exceptions.SSLError: HTTPSConnectionPool(host='music.youtube.com', port=443): Max retries exceeded with url: / (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1032)')))
+   ======= 20 failed, 5 passed, 14 errors, 20 retried in 207.66s (0:03:27) ========
+   SWE-rebench results:
+   FAILED

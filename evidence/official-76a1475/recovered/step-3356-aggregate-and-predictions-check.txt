@@ -1,0 +1,9 @@
+Command exited with code 0.
+
+Command output:
+MODE A: passed=1/5 (20%), refUsd=0.7803796, costPerPass=0.7803796, dispatches=106, uncached=206406, cached=1816576, writes=0, output=18591, hitRate=0.897969, medCallLatMs=2773.5, agentWallMs=728742, trialWallMs=1236136, switches=0, thinkChg=0, acctComplete=5/5, compactions=0, floorViolations=0, usageMismatches=2, delegates=0
+MODE B: passed=0/5 (0%), refUsd=0.1545638, costPerPass=None, dispatches=88, uncached=286571, cached=809832, writes=0, output=17719, hitRate=0.738626, medCallLatMs=993.5, agentWallMs=193347, trialWallMs=513457, switches=0, thinkChg=0, acctComplete=0/5, compactions=0, floorViolations=0, usageMismatches=0, delegates=0
+MODE Best: passed=1/5 (20%), refUsd=0.6827736, costPerPass=0.6827736, dispatches=109, uncached=210438, cached=1246976, writes=0, output=13720, hitRate=0.855609, medCallLatMs=2523, agentWallMs=603203, trialWallMs=1129404, switches=0, thinkChg=8, acctComplete=5/5, compactions=0, floorViolations=0, usageMismatches=3, delegates=0
+  Best efforts: {'medium': 45, 'low': 29, 'high': 35}
+  Best rules: {'allowlist': 109, 'capability_floor': 109, 'supported_thinking': 109, 'unknown_scope_sensitive_floor': 22, 'tier_override': 33, 'reference_cost_only': 109, 'coding_scope_verified': 29, 'provider_history_incompatible': 29, 'hold_frontier_until_recovery': 75, 'failure_escalation': 35, 'environment_failure_observed': 7, 'repeated_no_progress': 2}
+  Best preDispatch rejections: {'provider_history_incompatible': 29}

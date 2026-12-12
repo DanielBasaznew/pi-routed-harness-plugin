@@ -1,0 +1,4 @@
+Command exited with code 0.
+
+Command output:
+Verified: 0 token/usage mismatches across all 15 trials and 303 calls; extra message_end entries on blocked turns all had 0 tokens.

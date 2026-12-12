@@ -1,0 +1,11 @@
+Command exited with code 0.
+
+Command output:
+A total reasoning tokens: 4907
+B total reasoning tokens: 14489
+Best total reasoning tokens: 2198
+nesquena__hermes-webui-330_interface | A= 0.2274892 reas= 1616 | B= 0.0447036 reas= 5245 | Best= 0.1129404 reas= 357 delta%= -50.35
+pyinfra-dev__pyinfra-1679_interface | A= 0.0913996 reas= 1209 | B= 0.0187159 reas= 0 | Best= 0.1213776 reas= 851 delta%= 32.8
+copier-org__copier-2646 | A= 0.18391 reas= 900 | B= 0.018694 reas= 0 | Best= 0.1055672 reas= 350 delta%= -42.6
+olofk__fusesoc-776_interface | A= 0.1234864 reas= 302 | B= 0.0522432 reas= 9244 | Best= 0.1646152 reas= 381 delta%= 33.31
+sigma67__ytmusicapi-909_interface | A= 0.1540944 reas= 880 | B= 0.020207 reas= 0 | Best= 0.1782732 reas= 259 delta%= 15.69

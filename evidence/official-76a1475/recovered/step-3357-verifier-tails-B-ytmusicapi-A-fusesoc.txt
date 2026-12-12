@@ -1,0 +1,61 @@
+Command exited with code 0.
+
+Command output:
+=== B ytmusicapi verifier tail ===
+collecting ... collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+_______________ ERROR collecting tests/mixins/test_playlists.py ________________
+ImportError while importing test module '/testbed/tests/mixins/test_playlists.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/opt/conda/envs/testbed/lib/python3.13/site-packages/_pytest/python.py:507: in importtestmodule
+    mod = import_path(
+/opt/conda/envs/testbed/lib/python3.13/site-packages/_pytest/pathlib.py:587: in import_path
+    importlib.import_module(module_name)
+/opt/conda/envs/testbed/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<frozen importlib._bootstrap>:1395: in _gcd_import
+    ???
+<frozen importlib._bootstrap>:1360: in _find_and_load
+    ???
+<frozen importlib._bootstrap>:1331: in _find_and_load_unlocked
+    ???
+<frozen importlib._bootstrap>:935: in _load_unlocked
+    ???
+/opt/conda/envs/testbed/lib/python3.13/site-packages/_pytest/assertion/rewrite.py:197: in exec_module
+    exec(co, module.__dict__)
+tests/mixins/test_playlists.py:12: in <module>
+    from ytmusicapi.models.content.enums import PlaylistSortOrder, VoteStatus
+E   ImportError: cannot import name 'PlaylistSortOrder' from 'ytmusicapi.models.content.enums' (/testbed/ytmusicapi/models/content/enums.py)
+-------------------- generated xml file: /testbed/junit.xml --------------------
+=========================== short test summary info ============================
+ERROR tests/mixins/test_playlists.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.51s ===============================
+Updated 1 path from fe9b61d
+SWE-rebench results:
+FAILED
+=== A fusesoc verifier test_export ===
+tests/test_coremanager.py::test_deptree PASSED                           [  6%]
+tests/test_coremanager.py::test_copyto PASSED                            [ 13%]
+tests/test_coremanager.py::test_export FAILED                            [ 20%]
+tests/test_coremanager.py::test_override PASSED                          [ 26%]
+tests/test_coremanager.py::test_virtual PASSED                           [ 33%]
+tests/test_coremanager.py::test_virtual_conflict PASSED                  [ 40%]
+tests/test_coremanager.py::test_virtual_non_deterministic_virtual PASSED [ 46%]
+tests/test_coremanager.py::test_mapping_success_cases PASSED             [ 53%]
+tests/test_coremanager.py::test_mapping_failure_cases PASSED             [ 60%]
+tests/test_coremanager.py::test_lockfile PASSED                          [ 66%]
+tests/test_coremanager.py::test_lockfile_partial_warning PASSED          [ 73%]
+tests/test_coremanager.py::test_lockfile_version_warning PASSED          [ 80%]
+tests/test_coremanager.py::test_lockfile_no_file PASSED                  [ 86%]
+tests/test_coremanager.py::test_lockfile_no_file_create PASSED           [ 93%]
+PASSED tests/test_coremanager.py::test_lockfile_no_file_create
+PASSED tests/test_coremanager.py::test_find_cores_records_parse_errors
+FAILED tests/test_coremanager.py::test_export - RuntimeError: Failed to downl...
+========================= 1 failed, 14 passed in 1.81s =========================
+Updated 1 path from 861c8f6
+SWE-rebench results:
+FAILED

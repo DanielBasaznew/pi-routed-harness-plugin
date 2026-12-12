@@ -1,0 +1,30 @@
+Duration: 15s
+Command exited with code 0.
+
+Command output:
+/tmp/heldout-run-A:
+total 96
+drwx------  4 daniel daniel    120 Dec 12 03:34 .
+drwxrwxrwt 51 nobody nogroup  1140 Dec 12 04:05 ..
+drwx------  7 daniel daniel    220 Dec 12 03:28 2026-12-12__03-13-57
+-rw-------  1 daniel daniel   4696 Dec 12 03:13 benchmark-plan.json
+-rw-------  1 daniel daniel  89855 Dec 12 03:34 benchmark-summary.json
+drwx------  4 daniel daniel    140 Dec 12 03:13 provenance
+
+/tmp/heldout-run-B:
+total 84
+drwx------  4 daniel daniel    120 Dec 12 03:44 .
+drwxrwxrwt 51 nobody nogroup  1140 Dec 12 04:05 ..
+drwx------  7 daniel daniel    220 Dec 12 03:43 2026-12-12__03-35-51
+-rw-------  1 daniel daniel   4696 Dec 12 03:35 benchmark-plan.json
+-rw-------  1 daniel daniel  76044 Dec 12 03:44 benchmark-summary.json
+drwx------  4 daniel daniel    140 Dec 12 03:35 provenance
+
+/tmp/heldout-run-Best:
+total 100
+drwx------  4 daniel daniel    120 Dec 12 04:05 .
+drwxrwxrwt 51 nobody nogroup  1140 Dec 12 04:05 ..
+drwx------  7 daniel daniel    220 Dec 12 03:58 2026-12-12__03-45-47
+-rw-------  1 daniel daniel   4699 Dec 12 03:45 benchmark-plan.json
+-rw-------  1 daniel daniel  92047 Dec 12 04:05 benchmark-summary.json
+drwx------  4 daniel daniel    140 Dec 12 03:45 provenance
