@@ -1,6 +1,6 @@
 # Claims
 
-Confidence is for the statement as written. The first official run files were lost, so no claim here rests on them with high confidence ([evidence/official-76a1475](evidence/official-76a1475/README.md)).
+Confidence is for the statement as written. Original raw `/tmp` logs were lost, so claims below rest on code, tests, practice logs, and preserved `76a1475` artifacts ([evidence/official-76a1475](evidence/official-76a1475/README.md), [recovered](evidence/official-76a1475/recovered/MANIFEST.md)); the separate frozen reproduction is archived in [runs/](runs/README.md) and [RESULTS.md](RESULTS.md).
 
 | Claim | Confidence | Evidence | Where it stops |
 |---|---|---|---|

@@ -28,4 +28,6 @@ Failures of this plugin seen in its own runs. The official section comes from a 
 | Prompt-cache loss after compaction | 0.45 | No compaction occurred |
 | Usage-accounting drift | 0.30 | No: every practice receipt matches its trace, and the analysis found no mismatch in 303 official calls |
 
-With all three outcomes at 0, the Brier score is (0.0225 + 0.2025 + 0.0900) / 3 = **0.105**. It is provisional, because the official traces no longer exist.
+With all three outcomes at 0, the Brier score is (0.0225 + 0.2025 + 0.0900) / 3 = **0.105**.
+
+**Prediction-evaluation limitations:** This `0.105` score is provisional because the original full `trace.jsonl` files were lost (`step-3361` raw-vs-trace check survives in [recovered/](evidence/official-76a1475/recovered/step-3361-usage-reconciliation-check.txt)), only `3` binary predictions are scored (`0` compactions occurred live, leaving compaction cache reset unexercised outside synthetic tests), and no real billing invoices exist (`actualBillingUsd: null`). In the separate `reproduction_76a1475` batch ([runs/](runs/README.md), [traces/](traces/README.md)), `Best` again had `0` physical switches (`39` `provider_history_incompatible` rejections) and `B` hit `HTTP 503`/`429` (`4/5` incomplete accounting, `pyinfra` completed `24` turns).

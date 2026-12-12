@@ -1,8 +1,10 @@
 # Known gaps
 
 ## Evaluation
-- The official evaluation ran once, on `76a1475`: A 1/5, B 0/5, Best 1/5. **Its raw output was lost** because it was kept in memory-backed `/tmp`. Only an analysis made beforehand survives ([evidence/official-76a1475](evidence/official-76a1475/README.md)), so those figures cannot be traced to run files, and `runs/`, `traces/` and `RESULTS.md` are empty.
-- All five B trials stopped on Gemini's rate limit with incomplete accounting. Two tasks failed in the verifier on network access for A and Best as well.
+- The original official evaluation ran once, on `76a1475`: A 1/5, B 0/5, Best 1/5 ([RESULTS.md](RESULTS.md)). **Its full raw files were lost** when memory-backed `/tmp` cleared on WSL restart; [evidence/official-76a1475/](evidence/official-76a1475/README.md) preserves the derived `metrics.json` plus `3` verbatim `benchmark-plan-*.json` files and `15` live pre-restart inspection logs ([recovered/MANIFEST.md](evidence/official-76a1475/recovered/MANIFEST.md)).
+- A faithful detached-worktree reproduction (`reproduction_76a1475`) now populates [runs/](runs/README.md) and [traces/](traces/README.md) (`15/15` sanitized trial outputs, reconciled `trace.jsonl`, `ledger.jsonl`, and verifier outputs) separately from the original records.
+- Mode `B` failed as an unthrottled capability baseline (`0/5` complete accounting originally on `HTTP 429`; `1/5` complete in `reproduction_76a1475` as `4` trials hit Google `HTTP 503`/`429` with `maxRetries: 0`). Two tasks (`olofk__fusesoc-776_interface`, `sigma67__ytmusicapi-909_interface`) failed in Harbor's offline `NO_NETWORK` verifier for A and Best as well.
+- Prediction-evaluation limits: the `0.105` `PREDICTIONS.md` Brier score is provisional over `3` binary forecasts, relies on the surviving `303`-call verification from the lost original batch, and `0` live compactions occurred to test post-compaction cache loss in production.
 - During that evaluation the in-session test tool failed in all five repositories: no `git`, no home directory, a blocked `auth` package, a time or output limit, and failing tests. The missing `git`, home directory and `auth` access are still not supported.
 - One attempt per task and configuration cannot separate a small quality difference from chance.
 - Costs are reference estimates from published prices. No provider bill was observed, and GPT-6.2 Sol runs on a subscription.
