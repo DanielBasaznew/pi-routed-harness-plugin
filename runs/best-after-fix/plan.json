@@ -1,0 +1,22 @@
+{
+  "label": "best-after-fix",
+  "mode": "Best",
+  "engine": "weighted",
+  "taskIds": [
+    "nesquena__hermes-webui-330_interface",
+    "pyinfra-dev__pyinfra-1679_interface",
+    "copier-org__copier-2646",
+    "olofk__fusesoc-776_interface",
+    "sigma67__ytmusicapi-909_interface"
+  ],
+  "gitHead": "cf3859d78dd954e17fd5f91e03c7194d18af2e85",
+  "policy": "benchmark-practice-policy.json",
+  "policySha256": "688c33bdfee482cb66169cacad1a2db70431fd34c579668c01b8897ef4aa076e",
+  "manifestSha256": {
+    "nesquena__hermes-webui-330_interface": "5fe2296666d1eb7842ba2faefb1211ce1abfb9b1c40ad8e18f55d8f268da6c3c",
+    "pyinfra-dev__pyinfra-1679_interface": "34d6574dcd91f0920c18f73d49a5216a2774df80eca769d3fdfc957f6b304157",
+    "copier-org__copier-2646": "5128115884aa326400745a5c75ac451b2b36794d0cc6df3de61a29c1afcc1365",
+    "olofk__fusesoc-776_interface": "7247fcbf8768f72acd1d93468f34c5a8dfb862990ef170cbd07a06b8f29eab4e",
+    "sigma67__ytmusicapi-909_interface": "70ba46cdc582af41ff095317c012ddbfa398a07d81e169871352929032b2daaf"
+  }
+}

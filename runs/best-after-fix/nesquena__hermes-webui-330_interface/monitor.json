@@ -1,0 +1,13 @@
+{
+  "exit": 0,
+  "wallSeconds": 250.5,
+  "aborted": [],
+  "postRunViolations": [],
+  "heldOverloadedCalls": {
+    "calls": 0,
+    "estimatedUpperUsd": 0.0
+  },
+  "observeOnly": true,
+  "removedTrialResources": [],
+  "leftoverTrialResources": []
+}

@@ -1,0 +1,146 @@
+{
+    "schema_version": 1,
+    "id": "c475858a-58ce-4d54-8fe8-4d9e7d576138",
+    "task_name": "swe-rebench/copier-org__copier-2646",
+    "trial_name": "copier-org__copier-2646__FhrTfsK",
+    "trial_uri": "file://~/10academy/evidence-archive/best-after-fix/copier-org__copier-2646/jobs/2026-12-12__14-22-05/copier-org__copier-2646__FhrTfsK",
+    "task_id": {
+        "path": "/tmp/routed-benchmark-v9cecttd/tasks/copier-org__copier-2646"
+    },
+    "source": "tasks",
+    "task_checksum": "7c0a0fc6c4f1b6ec9b2062b10c5e26a6290f3d184131da11cc6fd3f34fcdc129",
+    "config": {
+        "schema_version": 1,
+        "task": {
+            "path": "/tmp/routed-benchmark-v9cecttd/tasks/copier-org__copier-2646",
+            "git_url": null,
+            "git_commit_id": null,
+            "name": null,
+            "ref": null,
+            "overwrite": false,
+            "download_dir": null,
+            "source": "tasks"
+        },
+        "trial_name": "copier-org__copier-2646__FhrTfsK",
+        "trials_dir": "~/10academy/evidence-archive/best-after-fix/copier-org__copier-2646/jobs/2026-12-12__14-22-05",
+        "install_only": false,
+        "timeout_multiplier": 1.0,
+        "agent_timeout_multiplier": null,
+        "verifier_timeout_multiplier": null,
+        "agent_setup_timeout_multiplier": null,
+        "environment_build_timeout_multiplier": null,
+        "agent": {
+            "name": "harbor_adapter:RoutedHarnessPi",
+            "import_path": null,
+            "model_name": "routed-harness/coding",
+            "base_url": null,
+            "model_api_key_name": null,
+            "model_api_format": null,
+            "skip_model_parsing": false,
+            "n_concurrent": null,
+            "concurrency_group": null,
+            "skills": [],
+            "override_timeout_sec": null,
+            "override_setup_timeout_sec": null,
+            "max_timeout_sec": null,
+            "resume_trajectory": false,
+            "load_trajectory": null,
+            "extra_allowed_hosts": [
+                "chatgpt.com",
+                "generativelanguage.googleapis.com"
+            ],
+            "kwargs": {
+                "benchmark_mode": "Best",
+                "benchmark_manifests": "/tmp/routed-benchmark-v9cecttd/manifests",
+                "benchmark_policy": "/tmp/routed-benchmark-v9cecttd/policy.json",
+                "engine": "weighted",
+                "credential_file": "~/.pi/agent/auth.json"
+            },
+            "mcp_servers": []
+        },
+        "user_agent": null,
+        "environment": {
+            "type": "docker",
+            "import_path": null,
+            "force_build": false,
+            "delete": true,
+            "stream": false,
+            "record": false,
+            "cpu_enforcement_policy": "auto",
+            "memory_enforcement_policy": "auto",
+            "override_cpus": null,
+            "override_memory_mb": null,
+            "override_storage_mb": null,
+            "override_gpus": null,
+            "override_tpu": null,
+            "mounts": null,
+            "extra_docker_compose": [
+                "/tmp/routed-benchmark-v9cecttd/security.yaml"
+            ],
+            "kwargs": {},
+            "extra_allowed_hosts": []
+        },
+        "verifier": {
+            "override_timeout_sec": null,
+            "max_timeout_sec": null,
+            "disable": false
+        },
+        "override_error_policy": {},
+        "artifacts": [],
+        "extra_instruction_paths": [],
+        "extra_instructions": [],
+        "job_id": "f760043f-f67b-4429-ad27-3883e26ac0df",
+        "source_trial": null
+    },
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "routed-harness/coding",
+            "provider": "routed-harness"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 383969,
+        "n_cache_tokens": 323328,
+        "n_output_tokens": 4887,
+        "cost_usd": 0.2024848,
+        "model_usage": {
+            "routed-harness/coding": {
+                "n_input_tokens": 383969,
+                "n_cache_tokens": 323328,
+                "n_output_tokens": 4887,
+                "cost_usd": 0.2024848
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 1.0
+        }
+    },
+    "verifier_environment_mode": "shared",
+    "exception_info": null,
+    "started_at": "2026-12-12T11:22:14.308246Z",
+    "finished_at": "2026-12-12T11:27:10.632224Z",
+    "environment_setup": {
+        "started_at": "2026-12-12T11:22:14.423142Z",
+        "finished_at": "2026-12-12T11:22:28.145586Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-12T11:22:28.145783Z",
+        "finished_at": "2026-12-12T11:22:49.950454Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-12T11:22:49.950844Z",
+        "finished_at": "2026-12-12T11:25:59.009062Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-12T11:26:00.064134Z",
+        "finished_at": "2026-12-12T11:27:03.418937Z"
+    },
+    "step_results": null,
+    "reward_valid": true
+}
