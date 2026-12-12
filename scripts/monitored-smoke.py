@@ -116,6 +116,8 @@ def main(argv=None) -> int:
     parser.add_argument("--task-id", help="Run this one id from a longer --ids list, for example HELDOUT.md")
     parser.add_argument("--max-failures", type=int, default=2)
     parser.add_argument("--wall-limit-seconds", type=int, default=1500)
+    parser.add_argument("--observe-only", action="store_true",
+                        help="Record stop conditions without interrupting; only credential exposure and the wall limit stop it")
     parser.add_argument("--execute", action="store_true", help="Authorize the hosted trial")
     args = parser.parse_args(argv)
 
@@ -180,6 +182,8 @@ def main(argv=None) -> int:
         try:
             while proc.poll() is None:
                 aborted = check()
+                if args.observe_only:
+                    aborted = [name for name in aborted if name == "credential_exposure"]
                 if not aborted and time.time() - started > args.wall_limit_seconds:
                     aborted = ["wall_clock_limit"]
                 if aborted:
