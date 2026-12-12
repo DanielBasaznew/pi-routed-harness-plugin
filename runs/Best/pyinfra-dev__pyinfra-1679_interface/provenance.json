@@ -1,0 +1,15 @@
+{
+  "reproductionLabel": "reproduction_76a1475",
+  "sourceCommit": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+  "mode": "Best",
+  "taskId": "pyinfra-dev__pyinfra-1679_interface",
+  "trialDir": "pyinfra-dev__pyinfra-1679_interf__QHEcdJN",
+  "privateArchivePath": "~/10academy/evidence-archive/official-76a1475-reproduction/Best/job/2026-12-12__12-38-48/pyinfra-dev__pyinfra-1679_interf__QHEcdJN",
+  "sourceChecksumsSha256": {
+    "result.json": "5448ceab4be38c380b130bac4b4a7a5b16ec2ff59576d494630ff15e1fc5a84a",
+    "trace.jsonl": "f41dd4ada5ca490f513f8fc4e42a4248ca581fe13b0ee871386aa87e2d674f80",
+    "ledger.jsonl": "f8ce05fe683b87c9dec3d8041a0294511da30257690bfd84484ce5ca46966b28",
+    "trajectory.json": "cfa67cc3b81bf38825425c4db64fbe1d61cb3f6af82fad6cb953db698b45c125",
+    "reward.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "mode": "Best",
+  "jobsDir": "~/10academy/evidence-archive/official-76a1475-reproduction/Best/job",
+  "reproductionLabel": "reproduction_76a1475",
+  "filesHashed": 84,
+  "credentialScanClean": true,
+  "backupTarGz": "~/10academy/evidence-archive/official-76a1475-reproduction/backups/Best-reproduction-76a1475.tar.gz",
+  "backupTarSha256": "d0c354e69803a77f3cfcbd2dd9d3034c6c2fa26bbb5eeb5acaca1c7e93600c28",
+  "backupMirrorTarGz": "~/10academy/evidence-archive/official-76a1475-reproduction-backups/Best-reproduction-76a1475.tar.gz",
+  "backupTarMembersVerified": 84,
+  "errors": [],
+  "warnings": [],
+  "trials": {
+    "nesquena__hermes-webui-330_interface": {
+      "trialDir": "2026-12-12__12-38-48/nesquena__hermes-webui-330_inter__UmbqdDU",
+      "resultJson": true,
+      "trajectoryJson": true,
+      "traceJsonl": true,
+      "receiptCount": 1,
+      "ledgerJournal": true,
+      "verifierOutputs": [
+        "report.json",
+        "reward.txt",
+        "test-stdout.txt"
+      ]
+    },
+    "pyinfra-dev__pyinfra-1679_interface": {
+      "trialDir": "2026-12-12__12-38-48/pyinfra-dev__pyinfra-1679_interf__QHEcdJN",
+      "resultJson": true,
+      "trajectoryJson": true,
+      "traceJsonl": true,
+      "receiptCount": 1,
+      "ledgerJournal": true,
+      "verifierOutputs": [
+        "report.json",
+        "reward.txt",
+        "test-stdout.txt"
+      ]
+    },
+    "copier-org__copier-2646": {
+      "trialDir": "2026-12-12__12-38-48/copier-org__copier-2646__6A5udL5",
+      "resultJson": true,
+      "trajectoryJson": true,
+      "traceJsonl": true,
+      "receiptCount": 1,
+      "ledgerJournal": true,
+      "verifierOutputs": [
+        "report.json",
+        "reward.txt",
+        "test-stdout.txt"
+      ]
+    },
+    "olofk__fusesoc-776_interface": {
+      "trialDir": "2026-12-12__12-38-48/olofk__fusesoc-776_interface__9ukMnb6",
+      "resultJson": true,
+      "trajectoryJson": true,
+      "traceJsonl": true,
+      "receiptCount": 1,
+      "ledgerJournal": true,
+      "verifierOutputs": [
+        "report.json",
+        "reward.txt",
+        "test-stdout.txt"
+      ]
+    },
+    "sigma67__ytmusicapi-909_interface": {
+      "trialDir": "2026-12-12__12-38-48/sigma67__ytmusicapi-909_interfac__ctZzZeu",
+      "resultJson": true,
+      "trajectoryJson": true,
+      "traceJsonl": true,
+      "receiptCount": 1,
+      "ledgerJournal": true,
+      "verifierOutputs": [
+        "report.json",
+        "reward.txt",
+        "test-stdout.txt"
+      ]
+    }
+  },
+  "summaryTasksCount": 5
+}

@@ -1,0 +1,44 @@
+schema_version = "1.4"
+artifacts = []
+
+[task]
+name = "swe-rebench/olofk__fusesoc-776_interface"
+description = ""
+keywords = []
+[[task.authors]]
+name = "Nebius AI R&D"
+email = "ibragim-bad@nebius.com"
+
+[metadata]
+author_name = "Nebius AI R&D"
+author_email = "aandrei@nebius.com"
+difficulty = "medium"
+category = "debugging"
+tags = [ "debugging", "swe-rebench",]
+source = "nebius/SWE-rebench-leaderboard::test/olofk__fusesoc-776_interface"
+
+[verifier]
+network_mode = "no-network"
+timeout_sec = 3000.0
+collect = []
+
+[verifier.env]
+
+[agent]
+network_mode = "no-network"
+timeout_sec = 3000.0
+user = "root"
+
+[environment]
+network_mode = "no-network"
+build_timeout_sec = 1800.0
+os = "linux"
+cpus = 1
+memory_mb = 8192
+storage_mb = 16384
+mcp_servers = []
+workdir = "/testbed"
+
+[environment.env]
+
+[solution.env]

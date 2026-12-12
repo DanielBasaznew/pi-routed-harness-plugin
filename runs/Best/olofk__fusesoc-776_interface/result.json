@@ -1,0 +1,146 @@
+{
+    "schema_version": 1,
+    "id": "f73ac429-a993-4e47-a88a-e604c993c584",
+    "task_name": "swe-rebench/olofk__fusesoc-776_interface",
+    "trial_name": "olofk__fusesoc-776_interface__9ukMnb6",
+    "trial_uri": "file://~/10academy/evidence-archive/official-76a1475-reproduction/Best/job/2026-12-12__12-38-48/olofk__fusesoc-776_interface__9ukMnb6",
+    "task_id": {
+        "path": "/tmp/routed-benchmark-5nsn99m5/tasks/olofk__fusesoc-776_interface"
+    },
+    "source": "tasks",
+    "task_checksum": "8e293d2b09a903a69bec7a72b1b34d2cd9076ac33447ffd37dc52eced69e72b2",
+    "config": {
+        "schema_version": 1,
+        "task": {
+            "path": "/tmp/routed-benchmark-5nsn99m5/tasks/olofk__fusesoc-776_interface",
+            "git_url": null,
+            "git_commit_id": null,
+            "name": null,
+            "ref": null,
+            "overwrite": false,
+            "download_dir": null,
+            "source": "tasks"
+        },
+        "trial_name": "olofk__fusesoc-776_interface__9ukMnb6",
+        "trials_dir": "~/10academy/evidence-archive/official-76a1475-reproduction/Best/job/2026-12-12__12-38-48",
+        "install_only": false,
+        "timeout_multiplier": 1.0,
+        "agent_timeout_multiplier": null,
+        "verifier_timeout_multiplier": null,
+        "agent_setup_timeout_multiplier": null,
+        "environment_build_timeout_multiplier": null,
+        "agent": {
+            "name": "harbor_adapter:RoutedHarnessPi",
+            "import_path": null,
+            "model_name": "routed-harness/coding",
+            "base_url": null,
+            "model_api_key_name": null,
+            "model_api_format": null,
+            "skip_model_parsing": false,
+            "n_concurrent": null,
+            "concurrency_group": null,
+            "skills": [],
+            "override_timeout_sec": null,
+            "override_setup_timeout_sec": null,
+            "max_timeout_sec": null,
+            "resume_trajectory": false,
+            "load_trajectory": null,
+            "extra_allowed_hosts": [
+                "chatgpt.com",
+                "generativelanguage.googleapis.com"
+            ],
+            "kwargs": {
+                "benchmark_mode": "Best",
+                "benchmark_manifests": "/tmp/routed-benchmark-5nsn99m5/manifests",
+                "benchmark_policy": "/tmp/routed-benchmark-5nsn99m5/policy.json",
+                "engine": "weighted",
+                "credential_file": "/dev/shm/routed-benchmark-auth-051y43n0/auth.json"
+            },
+            "mcp_servers": []
+        },
+        "user_agent": null,
+        "environment": {
+            "type": "docker",
+            "import_path": null,
+            "force_build": false,
+            "delete": true,
+            "stream": false,
+            "record": false,
+            "cpu_enforcement_policy": "auto",
+            "memory_enforcement_policy": "auto",
+            "override_cpus": null,
+            "override_memory_mb": null,
+            "override_storage_mb": null,
+            "override_gpus": null,
+            "override_tpu": null,
+            "mounts": null,
+            "extra_docker_compose": [
+                "/tmp/routed-benchmark-5nsn99m5/security.yaml"
+            ],
+            "kwargs": {},
+            "extra_allowed_hosts": []
+        },
+        "verifier": {
+            "override_timeout_sec": null,
+            "max_timeout_sec": null,
+            "disable": false
+        },
+        "override_error_policy": {},
+        "artifacts": [],
+        "extra_instruction_paths": [],
+        "extra_instructions": [],
+        "job_id": "99910cd1-9ae4-46f4-b6a0-63cfb0ac760a",
+        "source_trial": null
+    },
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "routed-harness/coding",
+            "provider": "routed-harness"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 377940,
+        "n_cache_tokens": 331520,
+        "n_output_tokens": 2868,
+        "cost_usd": 0.154672,
+        "model_usage": {
+            "routed-harness/coding": {
+                "n_input_tokens": 377940,
+                "n_cache_tokens": 331520,
+                "n_output_tokens": 2868,
+                "cost_usd": 0.15467200000000003
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 0.0
+        }
+    },
+    "verifier_environment_mode": "shared",
+    "exception_info": null,
+    "started_at": "2026-12-12T09:48:58.537195Z",
+    "finished_at": "2026-12-12T09:51:42.893277Z",
+    "environment_setup": {
+        "started_at": "2026-12-12T09:48:58.551558Z",
+        "finished_at": "2026-12-12T09:49:09.024662Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-12T09:49:09.024848Z",
+        "finished_at": "2026-12-12T09:49:20.968688Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-12T09:49:20.968913Z",
+        "finished_at": "2026-12-12T09:51:34.744660Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-12T09:51:35.234688Z",
+        "finished_at": "2026-12-12T09:51:38.226127Z"
+    },
+    "step_results": null,
+    "reward_valid": true
+}
