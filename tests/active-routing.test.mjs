@@ -1531,7 +1531,10 @@ test("only definite pre-generation rejections settle at zero: 5xx, interrupted s
   };
   assert.equal(outcome(429).unknownCalls, 0);
   assert.equal(outcome(401).unknownCalls, 0);
-  assert.equal(outcome(503).unknownCalls, 1, "a 5xx is not proof that nothing was generated");
+  const overloaded = outcome(503);
+  assert.deepEqual([overloaded.unknownCalls, overloaded.unverifiedCalls, overloaded.rejectedCalls], [0, 1, 0],
+    "a 5xx is not proof that nothing was generated: it is held as unverified, never settled at zero");
+  assert.ok(overloaded.unverifiedBoundUsd > 0 && overloaded.referenceEstimatedUsd === 0, "the bound is held, not counted as spend");
   assert.equal(outcome(null).unknownCalls, 1, "a dropped connection is ambiguous");
   assert.equal(outcome(200).unknownCalls, 1, "an error after a 200 means the stream was interrupted");
   assert.equal(outcome(429, { content: [{ type: "text", text: "partial" }] }).unknownCalls, 1, "output present means it was not a clean rejection");

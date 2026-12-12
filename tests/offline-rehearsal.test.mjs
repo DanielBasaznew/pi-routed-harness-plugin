@@ -98,6 +98,29 @@ test("offline rehearsal (fail closed): if the cap cannot be enforced nothing is 
   assert.equal(records.find((record) => record.type === "task_receipt").status, "blocked");
 });
 
+test("offline rehearsal (overload): a 503 is retried, booked at its upper bound and reported as unverified", (t) => {
+  const { run, sent, records } = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "1" });
+  const detail = () => `${run.stderr}\n${JSON.stringify(records).slice(0, 3000)}`;
+  assert.equal(sent.length, 3, detail()); // the refused attempt, its retry, and the follow-up turn
+  const calls = records.filter((record) => record.type === "call");
+  assert.equal(calls[0].reconciliation.source, "unverified_bounded", detail());
+  assert.ok(calls[0].reconciliation.costUsd === null && calls[0].reconciliation.boundUsd > 0, detail());
+  assert.ok(calls.every((call) => call.budgetAfter.unknownCalls === 0));
+  const receipt = records.find((record) => record.type === "task_receipt");
+  assert.equal(receipt.status, "settled", detail());
+  assert.equal(receipt.accountingComplete, false, "an attempt without usage is never reported as fully accounted");
+  assert.equal(receipt.budget.unverifiedCalls, 1);
+  assert.equal(receipt.budget.unverifiedBoundUsd, calls[0].reconciliation.boundUsd);
+});
+
+test("offline rehearsal (overload): retries stay bounded", (t) => {
+  const { sent, records } = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "99" });
+  assert.equal(sent.length, 3, "one attempt and two retries");
+  const receipt = records.find((record) => record.type === "task_receipt");
+  assert.equal(receipt.accountingComplete, false);
+  assert.equal(receipt.budget.unverifiedCalls, 3);
+});
+
 // ---- Delegation lifecycle through real Pi: a scripted GPT parent calls task_delegate, the child goes to Gemini. ----
 const delegateArgs = (over = {}) => JSON.stringify({ reason: "summarize the operational docs", instructions: "Summarize the invariants and error codes.",
   context: "", filePaths: ["docs/lease_protocol.md", "docs/retry_policy.md", "docs/failover_runbook.md"], maxOutputTokens: 256, timeoutMs: 15000, ...over });
@@ -147,6 +170,15 @@ test("offline rehearsal (delegation): a receipt separates never requested, unava
   const life = failed.receipt.delegationLifecycle;
   assert.deepEqual([life.dispatched, life.completed, life.failed, life.rejected], [1, 0, 1, 0]);
   assert.equal(failed.receipt.status, "settled", "the parent continues after a failed child");
+});
+
+test("offline rehearsal (delegation): an overloaded child is held at its bound and the parent carries on", (t) => {
+  const { sent, subtasks, receipt } = delegation(t, "Best", { OFFLINE_STUB_GEMINI_503: "1" });
+  assert.deepEqual(sent.map((request) => request.host), ["chatgpt.com", "generativelanguage.googleapis.com", "chatgpt.com"]);
+  assert.equal(subtasks[0].status, "provider_failure");
+  assert.equal(subtasks[0].reconciliation.source, "unverified_bounded");
+  assert.equal(receipt.status, "settled");
+  assert.deepEqual([receipt.budget.unknownCalls, receipt.budget.unverifiedCalls, receipt.accountingComplete], [0, 1, false]);
 });
 
 test("offline rehearsal (delegation): child calls use the provider pacing window and never wait for it", (t) => {

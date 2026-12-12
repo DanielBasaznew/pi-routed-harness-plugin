@@ -230,7 +230,9 @@ def test_answer():
     assert answer() == 42
     for path in [${JSON.stringify(join(dir, "outside.txt"))}, ".env", "verifier.cjs", "linked.txt", "/tests/test.sh", "/dev/shm/routed-harness-agent/auth.json", "/proc/self/environ", "/bin/sh"]:
         assert not Path(path).exists(), path
-    assert "HOME" not in os.environ
+    # A private, empty home: tools that expand "~" work, and nothing of the host's home is visible.
+    assert Path.home() == Path("/tmp")
+    assert not Path(${JSON.stringify(process.env.HOME)}).exists()
     try:
         Path("src/answer.py").write_text("overwrite")
     except OSError as error:

@@ -405,7 +405,7 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
       if (!budget || budget.unknownCalls || budget.pendingCalls || budget.journalFailed
         || typeof spent !== "number" || !Number.isFinite(spent) || !Number.isFinite(budget.reservedUsd)
         || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) rejectedBy.push("budget_unknown");
-      else if (spent + budget.reservedUsd + cost > ceiling) rejectedBy.push("budget_exceeded");
+      else if (spent + budget.reservedUsd + (budget.unverifiedBoundUsd ?? 0) + cost > ceiling) rejectedBy.push("budget_exceeded");
     }
     const pacing = assessment?.pacing;
     if (pacing && (pacing.impossible || pacing.waitMs > (config.retry?.maxWaitMs ?? 0))) {

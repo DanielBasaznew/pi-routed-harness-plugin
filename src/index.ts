@@ -963,7 +963,13 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const unbilled = Boolean(failure && attempts.responseCount <= 1 && googleResponseIds.size === 0
       && isUnbilledRejection(failure, { producedOutput }));
     const settledAtZero = unbilled || Boolean(notDispatched);
-    const reconciled = settledAtZero ? ledger.settleRejected(call.requestId) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
+    const reservedBoundUsd = call.probeEstimate.proposed?.modeledColdCostUsd ?? null;
+    // An overloaded provider that returned nothing: hold the admitted worst case so a bounded retry can still run.
+    const unverifiedBoundUsd = !settledAtZero && failure?.kind === "overloaded" && !producedOutput
+      && attempts.responseCount <= 1 && googleResponseIds.size === 0 && configState.config?.retry?.maxAttempts
+      ? reservedBoundUsd : null;
+    const reconciled = settledAtZero ? ledger.settleRejected(call.requestId)
+      : unverifiedBoundUsd !== null ? ledger.settleUnverified(call.requestId, unverifiedBoundUsd) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
       (attempts.responseCount !== 1 && !googleStreamMatched) || googleResponseIds.size > 1 || attempts.unverifiedResponse
       || message.stopReason === "error" || message.stopReason === "aborted");
     const stale = cacheEpoch !== call.cacheEpoch;
@@ -982,7 +988,6 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       consecutiveFailures = 0;
       pacer.noteSuccess(providerKey);
     }
-    const reservedBoundUsd = call.probeEstimate.proposed?.modeledColdCostUsd ?? null;
     if (configState.config?.reservation && reservedBoundUsd !== null && reconciled?.costUsd != null && reconciled.costUsd > reservedBoundUsd) {
       // The input estimate is calibrated, not enforceable. Record the breach; the next assessment already uses actual spend.
       write({ type: "reservation_breach", requestId: call.requestId, taskId, reservedUsd: reservedBoundUsd, actualUsd: reconciled.costUsd });
@@ -1086,7 +1091,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const totalInput = snapshot.tokens.input + snapshot.tokens.cacheRead + snapshot.tokens.cacheWrite;
     const mix: Record<string, number> = Object.create(null);
     for (const { model } of taskCalls) mix[model] = (mix[model] ?? 0) + 1;
-    const accountingComplete = !snapshot.unknownCalls && !snapshot.pendingCalls && !snapshot.journalFailed && !snapshot.reservedUsd;
+    const accountingComplete = !snapshot.unknownCalls && !snapshot.unverifiedCalls && !snapshot.pendingCalls
+      && !snapshot.journalFailed && !snapshot.reservedUsd;
     const actualBillingUsd = benchmark && accountingComplete && taskCalls.length && taskCalls.every((call) => call.reportedUsd !== null)
       ? taskCalls.reduce((sum, call) => sum + call.reportedUsd!, 0) : null;
     const latestHorizon = [...taskCalls].reverse().find((call) => call.horizon)?.horizon ?? null;

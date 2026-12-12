@@ -5,10 +5,12 @@
 - A faithful detached-worktree reproduction (`reproduction_76a1475`) now populates [runs/](runs/README.md) and [traces/](traces/README.md) (`15/15` sanitized trial outputs, reconciled `trace.jsonl`, `ledger.jsonl`, and verifier outputs) separately from the original records.
 - Mode `B` failed as an unthrottled capability baseline (`0/5` complete accounting originally on `HTTP 429`; `1/5` complete in `reproduction_76a1475` as `4` trials hit Google `HTTP 503`/`429` with `maxRetries: 0`). Two tasks (`olofk__fusesoc-776_interface`, `sigma67__ytmusicapi-909_interface`) failed in Harbor's offline `NO_NETWORK` verifier for A and Best as well.
 - Prediction-evaluation limits: the `0.105` `PREDICTIONS.md` Brier score is provisional over `3` binary forecasts, relies on the surviving `303`-call verification from the lost original batch, and `0` live compactions occurred to test post-compaction cache loss in production.
-- During that evaluation the in-session test tool failed in all five repositories: no `git`, no home directory, a blocked `auth` package, a time or output limit, and failing tests. The missing `git`, home directory and `auth` access are still not supported.
+- During that evaluation the in-session test tool failed in all five repositories: no `git`, no home directory, a blocked `auth` package, a time or output limit, and failing tests. The sandbox now has an empty private home directory (after the evaluations; verified offline only). `git` and `auth` access are still not supported, so `copier` and `ytmusicapi` can still be expected to fail in the sandbox.
 - One attempt per task and configuration cannot separate a small quality difference from chance.
 - Costs are reference estimates from published prices. No provider bill was observed, and GPT-6.2 Sol runs on a subscription.
 - The evaluated policy (0.4.0, with pacing) is newer than the configuration first frozen at `76a1475`. It was written **after** the first official results were known, and its pacing and retries address the rate-limit failures seen there. Any run with it on the held-out tasks is a revised evaluation, not a first result on unseen tasks.
+- A **Best, after fix** run is not a like-for-like comparison with the original A, B and Best. Code, policy version (0.4.0 against 0.3.0), pacing, retries, an 8,192-token output cap, scope detection, escalation rules and the sandbox all differ, A and B are not rerun with them, each task still gets one attempt, and the changes were made knowing the held-out results. It shows what the improved plugin did, not how much the routing changes saved.
+- A held bound for an overloaded request (HTTP 5xx) is a worst-case estimate, not an observed charge. That task's accounting is reported as incomplete.
 - Waiting for a provider limit counts against the task deadline. This affects Gemini most (12 requests and 200,000 tokens per minute).
 
 ## Routing
@@ -24,7 +26,7 @@
 - Lower cache credit after changing effort is an assumption, not a measurement.
 
 ## Not exercised with live providers
-- HTTP 429, Retry-After, retries, pacing waits and the refusal to send an uncapped request.
+- HTTP 429 and 503, Retry-After, retries, pacing waits and the refusal to send an uncapped request. A 503 retry is tested with real Pi and the real adapters with the network replaced.
 - A delegated child call on this version. The lifecycle was tested offline with real Pi and a replaced network.
 - Whether either provider enforces the output cap. No response came near it.
 - Parallel Gemini tool calls.

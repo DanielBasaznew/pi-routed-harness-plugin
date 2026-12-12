@@ -293,6 +293,8 @@ export class TaskBudget {
   private referenceUsd = 0;
   private unknownCalls = 0;
   private rejectedCalls = 0;
+  private unverifiedCalls = 0;
+  private unverifiedBoundUsd = 0;
   private reservations = new Map<string, number>();
   private settledChildren = new Set<string>();
   private pendingRequests = new Set<string>();
@@ -343,6 +345,32 @@ export class TaskBudget {
     return { source: "rejected_before_generation", costUsd: 0 } as const;
   }
 
+  /**
+   * Settles an overloaded request (5xx) that returned no usage and no content. Whether it was billed is not known, so
+   * the worst case the call was admitted for is held against the ceiling. It is never counted as spend or tokens, and
+   * the task's accounting is reported as incomplete. Holding the bound keeps the ceiling safe and lets a retry run.
+   */
+  settleUnverified(id: string, boundUsd: number) {
+    if (!Number.isFinite(boundUsd) || boundUsd < 0 || !this.pendingRequests.delete(id)) return null;
+    this.settledRequests.add(id);
+    this.unverifiedCalls++;
+    this.unverifiedBoundUsd += boundUsd;
+    this.checkpoint();
+    return { source: "unverified_bounded", costUsd: null, boundUsd } as const;
+  }
+
+  /** The child counterpart of `settleUnverified`: the reservation becomes a held bound. */
+  settleChildUnverified(id: string) {
+    const boundUsd = this.reservations.get(id);
+    if (boundUsd === undefined) return null;
+    this.reservations.delete(id);
+    this.settledChildren.add(id);
+    this.unverifiedCalls++;
+    this.unverifiedBoundUsd += boundUsd;
+    this.checkpoint();
+    return { source: "unverified_bounded", costUsd: null, boundUsd } as const;
+  }
+
   /** A child request the provider rejected before generating: release the reservation at zero cost, no unknown call. */
   settleChildRejected(id: string) {
     if (!this.reservations.delete(id)) return null;
@@ -358,9 +386,10 @@ export class TaskBudget {
     const reservedUsd = [...this.reservations.values()].reduce((sum, amount) => sum + amount, 0);
     return { ceilingUsd, knownAccountingUsd, providerReportedUsd: this.providerUsd, rateCardEstimatedUsd: this.estimatedUsd,
       referenceEstimatedUsd: this.referenceUsd,
-      unknownCalls: this.unknownCalls, rejectedCalls: this.rejectedCalls, reservedUsd, pendingCalls: this.pendingRequests.size, journalFailed: this.journalFailed,
+      unknownCalls: this.unknownCalls, rejectedCalls: this.rejectedCalls, unverifiedCalls: this.unverifiedCalls,
+      unverifiedBoundUsd: this.unverifiedBoundUsd, reservedUsd, pendingCalls: this.pendingRequests.size, journalFailed: this.journalFailed,
       remainingUsd: ceilingUsd === null || this.unknownCalls || this.pendingRequests.size || this.journalFailed
-        ? null : ceilingUsd - spentUsd - reservedUsd,
+        ? null : ceilingUsd - spentUsd - reservedUsd - this.unverifiedBoundUsd,
       tokens: { ...this.tokens } };
   }
 

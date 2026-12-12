@@ -414,7 +414,9 @@ export async function runBoundedChild(input: {
     ? classifyFailure({ status: lastStatus, headers: lastHeaders, errorMessage: message?.errorMessage, producedOutput: false }) : null;
   const unbilledRejection = Boolean(failure && isUnbilledRejection(failure, { producedOutput: false }));
   const rejectedOutcome = unbilledRejection ? budget.settleChildRejected(subtaskId) : null;
-  const reconciliation = rejectedOutcome ? null : budget.reconcileChild(subtaskId, usage, input.rates, attempted,
+  // An overloaded provider that returned nothing: whether it billed is unknown, so keep the reservation as a bound.
+  const heldOutcome = failure?.kind === "overloaded" && !transportSignal.aborted ? budget.settleChildUnverified(subtaskId) : null;
+  const reconciliation = rejectedOutcome ? null : heldOutcome ?? budget.reconcileChild(subtaskId, usage, input.rates, attempted,
     ambiguousCharge || transportSignal.aborted || status === "provider_failure");
   if (failure) status = failure.kind === "rate_limited" ? "rate_limited" : "provider_failure";
   if (status === "completed" && (!reconciliation || reconciliation.costUsd === null)) status = "usage_incomplete";

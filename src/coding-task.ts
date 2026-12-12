@@ -944,7 +944,7 @@ export class CodingTask {
           "--ro-bind", python.stdlib, `/runtime/python/lib/${basename(python.stdlib)}`,
           ...python.libraries.flatMap((path) => ["--ro-bind", path,
             dirname(path) === dirname(python.stdlib) ? `/runtime/python/lib/${basename(path)}` : path]),
-          "--setenv", "PYTHONHOME", "/runtime/python", "--setenv", "PYTHONNOUSERSITE", "1",
+          "--setenv", "PYTHONHOME", "/runtime/python", "--setenv", "PYTHONNOUSERSITE", "1", "--setenv", "HOME", "/tmp",
           "--setenv", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1", "--size", "16777216", "--tmpfs", "/tmp",
           "--dev-bind", "/dev/null", "/dev/null");
         if (python.packages) args.push("--ro-bind", python.packages, "/runtime/site-packages");
