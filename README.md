@@ -35,7 +35,7 @@ Install the plugin with the pinned Pi version (Node.js 22.20.0):
 npm install
 ```
 
-Versions are pinned exactly in `package.json`. For the original locked tree, run this first and then `npm ci`:
+`package.json` pins exact versions and `.npmrc` limits npm to packages published by 2026-12-09, which reproduces the original locked tree. To use the lock file itself, run this first and then `npm ci`:
 
 ```sh
 git show 80c0806a3301aa628f87e4b599c6995cf07012e5:package-lock.json > package-lock.json
@@ -66,7 +66,7 @@ This repository contains no forked router code; Pi is an npm dependency and its 
 
 ## Commands and modes
 
-- `/route` explains the last decision. `/route off` pins the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. The receipt at the end of a task gives the model mix, cost, cache hit rate and the pinned-A estimate.
+- `/route` explains the last decision. In `auto` mode, `/route off` pins the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. Coding mode refuses it: restart Pi without `routed-harness` ([known gaps](KNOWN_GAPS.md#turning-routing-off-and-everyday-use)). The receipt at the end of a task gives the model mix, cost, cache hit rate and the pinned-A estimate.
 - `/delegate {...}` plans one fresh-context subtask from a JSON specification. The child gets no tools and no parent messages. See [DESIGN.md](DESIGN.md).
 - `ROUTED_HARNESS_ENGINE` selects `rules`, `weighted` or `jev`. `ROUTED_HARNESS_POLICY`, `ROUTED_HARNESS_TRACE` and `ROUTED_HARNESS_LEDGER_DIR` name the policy file, the trace and the journal directory.
 - Routing is off by default. The shipped [policy.json](policy.json) has no prices, so it never dispatches actively.

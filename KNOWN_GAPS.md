@@ -3,7 +3,7 @@
 ## Size of this submission
 - The first submission ([commit `80c0806`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/tree/80c0806a3301aa628f87e4b599c6995cf07012e5)) was about 3.9 million tokens, over the grader's 300,000 limit. `runs/` and `traces/` are now [compact copies](runs/README.md#these-are-compact-copies). Every Best decision is kept, but full Harbor results, verifier logs, ledgers, the per-decision A and B traces and most practice evidence are only in that commit.
 - The test suite was cut from 171 Node and 55 Python tests to 109 and 19. Long end-to-end cases went first. These now have no automated test here: the `jev` engine, hosted `/delegate`, the fixed two-model probe, forecasts over several calls, most `task_patch`, `task_list` and `task_test` output cases, and the one-off practice and evaluation runners, which were removed with their tests. Plugin code in `src/` is unchanged since the last evaluation.
-- `package-lock.json` was removed. Direct dependencies and Pi's own are pinned to exact versions, but deeper ones are not; the [README](README.md#install-and-run) shows how to restore the lock file.
+- `package-lock.json` was removed. `.npmrc` limits npm to packages published before the lock file was made. On 2026-12-12 that gave the same 121 packages, with the same versions and checksums. It relies on the npm registry keeping them; the [README](README.md#install-and-run) shows how to restore the lock file.
 
 ## Evaluation
 - The original official evaluation ran once, on `76a1475`: A 1/5, B 0/5, Best 1/5 ([RESULTS.md](RESULTS.md)). **Its full raw files were lost** when memory-backed `/tmp` cleared on WSL restart; [evidence/official-76a1475/](evidence/official-76a1475/README.md) preserves the main inspection logs; the rest are listed in [recovered/MANIFEST.md](evidence/official-76a1475/recovered/MANIFEST.md).
@@ -29,8 +29,16 @@
 - After Sol has called a tool, the session cannot return to Gemini: Pi 1.8.0 cannot replay the signature Gemini requires. Stepping down then means lower effort only.
 - Scope is strict. A repository containing an `auth` folder, or a symbolic link in its source folders, uses the frontier model throughout. In the first evaluation Best used Sol for every call on all five tasks. In "Best, after fix" two tasks started on Gemini; one denied search then moved `hermes-webui` to Sol for good.
 
+## Turning routing off and everyday use
+- **`/route off` does not work in coding mode.** It pins one model in `routed-harness/auto` only. In `routed-harness/coding`, the mode used for every A, B and Best run, it is refused with "Coding mode requires shared routing policy." To stop routing there, end the session and start Pi with a normal model and without `routed-harness`. The brief asks for one command that turns routing off, so this requirement is only partly met.
+- **There is no routed mode for everyday interactive coding.** `coding` runs only in Pi's print mode or through Harbor, with a task manifest. `auto` is an integration probe that can read only `README.md`. Engineers could not use the plugin for normal work as it stands.
+
+## Compaction
+- **Routed sessions cancel compaction** (`session_before_compact` in `src/index.ts`), in both `auto` and `coding`. The plugin avoids the cache reset instead of managing it, so a long session would reach the context limit rather than be summarized.
+- This is why no compaction appears in any run. The code that clears cache assumptions after one is tested offline only and cannot run in a routed session today.
+
 ## Estimates
-- Before-call estimates were 43% above the cost priced from reported usage over 47 practice calls. Expected output and early cache misses are the main causes. In "Best, after fix" they were 82% above over 98 calls.
+- Before-call estimates were 43% above the cost priced from reported usage over 47 practice calls. Expected output and early cache misses are the main causes. In "Best, after fix" they were 82% above over 98 calls. In the reproduction (older code, policy 0.3.0) they were far worse: $4.20 estimated against $0.72, or 5.8 times the cost, and too high on all 109 calls. That version estimated prompts at about twice their real size (2.80 million tokens against 1.39 million), priced the excess as uncached input, and assumed 512 output tokens for every call (146 on average).
 - The receipt's pinned-A figure prices the turns that were observed, not the turns A would have taken. In trial 03 it said $0.047; the real A run cost $0.018. Do not use it as a measured saving.
 - Lower cache credit after changing effort is an assumption, not a measurement.
 

@@ -53,7 +53,7 @@ A and B are pinned runs, so no floor applies to them. No practice run showed any
 
 **Why they did not happen.**
 - **Policy drift:** one loader validates the policy, and floors are applied after the engine answers.
-- **Cache loss:** this was the biggest miss. Runs stop at 24 turns, so no session grew long enough to compact.
+- **Cache loss:** this was the biggest miss, and the result says little about forecasting. The plugin cancels compaction in routed sessions (`session_before_compact` in `src/index.ts`), so this failure could not happen in any evaluated run. Runs also stop at 24 turns. An earlier version of this file gave only the turn limit as the reason.
 - **Accounting drift:** usage for both providers arrives already normalized by Pi's adapters, whose version is pinned, and no field changed during the week.
 
 **A check that first looked like a mismatch.** The [first summary](evidence/official-76a1475/recovered/step-3356-aggregate-and-predictions-check.txt) of the original runs printed `usageMismatches` of 2 for A and 3 for Best. These are five runs stopped at the turn limit, each with one extra message of zero tokens ([25 messages, 24 calls](evidence/official-76a1475/recovered/step-3359-message-count-check.txt)). Comparing tokens found [no difference](evidence/official-76a1475/recovered/step-3361-usage-reconciliation-check.txt).

@@ -21,4 +21,4 @@
 ## What Engineers See & How to Turn It Off
 
 - **Visibility:** Plain-word rules ([POLICY.md](POLICY.md)) enforced outside engines (`src/policy.ts`), per-decision JSONL records, `/route` showing the active choice, rule fired, and stay-vs-switch estimate, plus an end-of-task receipt with model mix, cost, cache hit rate, and counterfactual pinned-`A` estimate.
-- **Off switch:** Routing is opt-in (`routed-harness/auto` or `coding`). Run **`/route off`** in Pi to pin one allowlisted model immediately, or omit `routed-harness` at launch.
+- **Off switch:** Routing is opt-in. **`/route off`** pins one model in `auto` mode only. Coding mode, used for every evaluation, refuses it: restart Pi without `routed-harness`. Neither mode supports everyday interactive coding yet, and both cancel compaction ([KNOWN_GAPS.md](KNOWN_GAPS.md)).
