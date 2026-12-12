@@ -1,6 +1,6 @@
 # Audit remediation (branch `fix/audit-remediation`)
 
-Frozen files are untouched: `RESULTS.md`, `runs/`, `traces/`, `evidence/`, `harbor_heldout/manifests/*`, `benchmark-tuning-policy.json`, `benchmark-jev-policy.json`.
+This remediation did not change results or evidence that existed when it was made. Frozen files are untouched: `evidence/`, `harbor_heldout/manifests/*`, `benchmark-tuning-policy.json`, `benchmark-jev-policy.json`.
 New optional policy fields live in `benchmark-practice-policy.json` (v0.4.0-practice) and are accepted by `parsePolicy`; without them behavior is the frozen behavior. Rate limits in that file are operator placeholders: set them to your real account quotas.
 
 1. **History**: `src/provider-history.ts` rule registry. Gemini needs a valid signature only on the first tool call of each step.
@@ -56,9 +56,11 @@ Provenance of the home-directory fix: the failure was first seen in a held-out r
 
 The sandbox and `git`/`auth` findings come from held-out runs. No routing threshold, prompt, model or price was changed in this pass.
 
-## Best, after fix: protocol
+## Best, after fix: protocol (completed 2026-12-12)
 
 A separate evaluation, authorized by the Lead Tutor (as reported by the author). It does not replace the original or reproduction results.
+
+Before it, one non-held-out task (`spulec__freezegun-582`) ran on the same commit and passed with complete accounting and no stop conditions. All five held-out tasks were then attempted once, none aborted by the monitor. Results: [RESULTS.md](RESULTS.md#best-after-fix).
 
 - **Tasks and configuration:** all five ids in `HELDOUT.md`, Best only, `weighted` engine, `benchmark-practice-policy.json`, the same manifests, `maxTurns` 24 and deadline 600 s.
 - **One implementation:** `scripts/best-after-fix.py` records the commit, policy and manifest hashes and checks them before every task. It refuses to run with any uncommitted or untracked file outside `interim/`.

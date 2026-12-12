@@ -5,10 +5,12 @@
 - A faithful detached-worktree reproduction (`reproduction_76a1475`) now populates [runs/](runs/README.md) and [traces/](traces/README.md) (`15/15` sanitized trial outputs, reconciled `trace.jsonl`, `ledger.jsonl`, and verifier outputs) separately from the original records.
 - Mode `B` failed as an unthrottled capability baseline (`0/5` complete accounting originally on `HTTP 429`; `1/5` complete in `reproduction_76a1475` as `4` trials hit Google `HTTP 503`/`429` with `maxRetries: 0`). Two tasks (`olofk__fusesoc-776_interface`, `sigma67__ytmusicapi-909_interface`) failed in Harbor's offline `NO_NETWORK` verifier for A and Best as well.
 - Prediction-evaluation limits: the `0.105` `PREDICTIONS.md` Brier score is provisional over `3` binary forecasts, relies on the surviving `303`-call verification from the lost original batch, and `0` live compactions occurred to test post-compaction cache loss in production.
-- During that evaluation the in-session test tool failed in all five repositories: no `git`, no home directory, a blocked `auth` package, a time or output limit, and failing tests. The sandbox now has an empty private home directory (after the evaluations; verified offline only). `git` and `auth` access are still not supported, so `copier` and `ytmusicapi` can still be expected to fail in the sandbox.
+- During that evaluation the in-session test tool failed in all five repositories: no `git`, no home directory, a blocked `auth` package, a time or output limit, and failing tests. The sandbox now has an empty private home directory, but in "Best, after fix" the test run still failed in all four repositories that reached it: no `git` (`copier`), blocked `auth` modules (`hermes-webui`, `ytmusicapi`) and collection errors (`pyinfra`).
 - One attempt per task and configuration cannot separate a small quality difference from chance.
 - Costs are reference estimates from published prices. No provider bill was observed, and GPT-6.2 Sol runs on a subscription.
 - The evaluated policy (0.4.0, with pacing) is newer than the configuration first frozen at `76a1475`. It was written **after** the first official results were known, and its pacing and retries address the rate-limit failures seen there. Any run with it on the held-out tasks is a revised evaluation, not a first result on unseen tasks.
+- **The latency rule can stop a task on one slow reply.** It uses the median of up to five calls with no minimum count. In "Best, after fix" it ended `fusesoc` after two calls. The evaluated code is frozen, so this is not fixed.
+- The "Best, after fix" total ($0.60195) includes that unfinished task. On the other four tasks it cost 14.3% **more** than the original Best.
 - A **Best, after fix** run is not a like-for-like comparison with the original A, B and Best. Code, policy version (0.4.0 against 0.3.0), pacing, retries, an 8,192-token output cap, scope detection, escalation rules and the sandbox all differ, A and B are not rerun with them, each task still gets one attempt, and the changes were made knowing the held-out results. It shows what the improved plugin did, not how much the routing changes saved.
 - A held bound for an overloaded request (HTTP 5xx) is an upper estimate (projected input with a safety factor, requested output cap), not an observed charge and not a guaranteed maximum. That task's accounting is reported as incomplete.
 - Waiting for a provider limit counts against the task deadline. This affects Gemini most (12 requests and 200,000 tokens per minute).
@@ -18,16 +20,16 @@
 - The first model choice uses rules, not an estimate of the whole task's cost or chance of success.
 - Suspected complexity comes from a fixed English word list. It can still be wrong in both directions.
 - After Sol has called a tool, the session cannot return to Gemini: Pi 1.8.0 cannot replay the signature Gemini requires. Stepping down then means lower effort only.
-- Scope is strict. A repository containing an `auth` folder, or a symbolic link in its source folders, uses the frontier model throughout. Two of the five held-out repositories are in this position, so Best should behave much like A on them. In the first evaluation Best used Sol for every call on all five.
+- Scope is strict. A repository containing an `auth` folder, or a symbolic link in its source folders, uses the frontier model throughout. In the first evaluation Best used Sol for every call on all five tasks. In "Best, after fix" two tasks started on Gemini; one denied search then moved `hermes-webui` to Sol for good.
 
 ## Estimates
-- Before-call estimates were 43% above the cost priced from reported usage over 47 practice calls. Expected output and early cache misses are the main causes.
+- Before-call estimates were 43% above the cost priced from reported usage over 47 practice calls. Expected output and early cache misses are the main causes. In "Best, after fix" they were 82% above over 98 calls.
 - The receipt's pinned-A figure prices the turns that were observed, not the turns A would have taken. In trial 03 it said $0.047; the real A run cost $0.018. Do not use it as a measured saving.
 - Lower cache credit after changing effort is an assumption, not a measurement.
 
 ## Not exercised with live providers
-- HTTP 429 and 503, Retry-After, retries, pacing waits and the refusal to send an uncapped request. A 503 retry is tested with real Pi and the real adapters with the network replaced.
-- A delegated child call on this version. The lifecycle was tested offline with real Pi and a replaced network.
+- HTTP 429 and 503, Retry-After, retries and the refusal to send an uncapped request. A 503 retry is tested with real Pi and the real adapters with the network replaced.
+- A delegated child call on this version. In "Best, after fix" the model asked once and the policy refused it as uneconomical. The full lifecycle was tested offline with real Pi and a replaced network.
 - Whether either provider enforces the output cap. No response came near it.
 - Parallel Gemini tool calls.
 

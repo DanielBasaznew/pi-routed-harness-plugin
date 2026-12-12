@@ -39,6 +39,8 @@ All five Harbor task packages are cached outside Git under `~/.cache/harbor/held
 - **No implementation blocker** for official evaluation of `A`, `B`, and `Best` (`weighted`).
 - **Runtime execution risks:** (1) Codex OAuth expiry across long multi-task batches — refresh Codex OAuth (`pi` login) immediately before launch; (2) no batch `--resume` in `scripts/harbor-benchmark.py` (`0700` fresh `--jobs-dir` required) — run `A`, `B`, `Best` cleanly per mode (or per task if desired).
 
+> **Final status, 2026-12-12:** the frozen commit was reproduced and the separate "Best, after fix" evaluation is complete ([RESULTS.md](RESULTS.md)). No further run is planned; the action below is kept as history.
+>
 > **Update, 2026-12-12:** the evaluation below was completed on `76a1475`, but its `/tmp` output was lost when WSL restarted ([evidence/official-76a1475](evidence/official-76a1475/README.md)). Do not write evidence to `/tmp` again, and do not start another official run without a decision on whether it is allowed.
 
 ## Exact Next Action (Private Terminal Official Evaluation)

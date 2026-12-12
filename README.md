@@ -16,7 +16,7 @@ Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`)
 - `DESIGN.md` — Architecture, routing levels, switch-cost model, compaction/cache handling
 - `HELDOUT.md` — Shared list of SWE-rebench held-out task IDs (committed unchanged)
 - `runs/` — Harbor outputs for configurations A, B, and Best on every held-out task
-- `traces/` — JSONL decision records for Best runs
+- `traces/` — JSONL decision records for Best runs (top level: reproduction of the frozen commit; `best-after-fix/`: improved code)
 - `RESULTS.md` — Comparison table for A, B, and Best on held-out tasks
 - `FAILURES.md` — Observed plugin failures matched to `PREDICTIONS.md` scenarios
 - `CLAIMS.md` & `KNOWN_GAPS.md` — Calibrated claims and known limitations
@@ -35,6 +35,12 @@ Install the plugin with the pinned Pi version (Node.js 22.20.0):
 npm ci
 ```
 
+Evaluations also need Linux, Docker, Bubblewrap and the pinned Harbor version:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install harbor==0.28.0
+```
+
 Pi loads it with `--extension src/index.ts`. Run one configuration (`A`, `B` or `Best`) through Harbor on a list of task ids (`--credential-file` is optional when `staged_private_auth` reads `~/.pi/agent/auth.json` + `GEMINI_API_KEY` from an interactive terminal):
 
 ```sh
@@ -43,7 +49,7 @@ Pi loads it with `--extension src/index.ts`. Run one configuration (`A`, `B` or 
   --jobs-dir <new directory> --execute
 ```
 
-Original `76a1475` evaluation recovered artifacts (`benchmark-tuning-policy.json`, `0.3.0`) are preserved in [evidence/official-76a1475/](evidence/official-76a1475/README.md); sanitized `76a1475` reproduction outputs (`15` trials) are in [runs/](runs/README.md) and [traces/](traces/README.md). `scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; third-party code is limited to the packages in `package-lock.json`.
+Original `76a1475` evaluation recovered artifacts (`benchmark-tuning-policy.json`, `0.3.0`) are preserved in [evidence/official-76a1475/](evidence/official-76a1475/README.md); sanitized `76a1475` reproduction outputs (`15` trials) are in [runs/](runs/README.md) and [traces/](traces/README.md). The later, separately labelled "Best, after fix" evaluation (tag `best-after-fix-impl`, policy 0.4.0) is in [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`, with its protocol in [REMEDIATION.md](REMEDIATION.md). `scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; third-party code is limited to the packages in `package-lock.json`.
 
 ## Step 2 integration probe
 

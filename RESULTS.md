@@ -6,7 +6,7 @@
 > The raw `/tmp/heldout-run-{A,B,Best}/` trial directories were cleared when WSL restarted before export. What survives durably in the repository is:
 > - **Original verbatim files & live inspection outputs:** `benchmark-plan-{A,B,Best}.json` and `15` verbatim live inspection logs captured at `04:08–04:12+03:00` before `/tmp` loss under [evidence/official-76a1475/recovered/MANIFEST.md](evidence/official-76a1475/recovered/MANIFEST.md).
 > - **Derived structured record:** [evidence/official-76a1475/metrics.json](evidence/official-76a1475/metrics.json) and [evidence/official-76a1475/README.md](evidence/official-76a1475/README.md).
-> - **Permanently unavailable raw artifacts:** Full Harbor `result.json` files, full `agent/trajectory.json` / `pi.txt` transcripts, full raw `trace.jsonl` files, and `ledger/*.jsonl` journals. Nothing missing has been reconstructed or fabricated; `runs/` and `traces/` remain empty rather than containing partial files.
+> - **Permanently unavailable raw artifacts:** Full Harbor `result.json` files, full `agent/trajectory.json` / `pi.txt` transcripts, full raw `trace.jsonl` files, and `ledger/*.jsonl` journals. Nothing missing has been reconstructed or fabricated. `runs/` and `traces/` hold only the two later evaluations: the reproduction and "Best, after fix".
 > - **Cost basis:** **`actualBillingUsd` is `null` across all `15` trials.** All USD figures below are **published reference estimates** (`tokens × published rate cards`), not verified provider billing. GPT-6.2 Sol ran under OpenAI Codex OAuth subscription credentials; Gemini 3.5 Flash-Lite ran on Google AI Studio Free Tier.
 
 ---
@@ -102,4 +102,46 @@ One attempt per task (`maxTurns: 24`, `deadlineMs: 600000`, `maxRetries: 0`, `NO
 
 ## Best, after fix
 
-*(Not yet evaluated — reserved for a separate post-remediation rerun if executed. Per assignment rules, original `76a1475` figures above remain unchanged, and [CLAIMS.md](CLAIMS.md) / [MEMO.md](MEMO.md) remain grounded in the original evaluation.)*
+> [!NOTE]
+> **A separate, later evaluation of improved code.** The author reports that the Lead Tutor authorized it under this label. It ran on 2026-12-12 at commit [`cf3859d`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/cf3859d78dd954e17fd5f91e03c7194d18af2e85) (tag `best-after-fix-impl`) with [benchmark-practice-policy.json](benchmark-practice-policy.json) 0.4.0 (SHA-256 `688c33bd…aa076e`). Best only, one attempt per task. Evidence: [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`.
+>
+> **It is not a controlled comparison.** Code, policy version, pacing, retries, output cap, scope detection and sandbox all changed, the changes were made knowing the results above, and A and B were not rerun. It does not replace the original results, on which [CLAIMS.md](CLAIMS.md) and [MEMO.md](MEMO.md) rest.
+
+**The total is lower partly because one task was cut short.** The router's own latency rule stopped `fusesoc` after two calls, before any edit. Its $0.00964 is unfinished work, not a saving.
+
+| Passed | Reference cost | Cost / passed task (uncached + cached + output) | Uncached / cached / output tokens | Cache hit rate | Median call latency | Agent wall (mean) | Trial wall (mean) | Switches / effort changes | Accounting complete |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1/5 (20%) | $0.60195 | $0.60195 ($0.32330 + $0.12190 + $0.15674) | 246,488 / 1,450,166 / 26,843 | 85.47% | 4,434.5 ms | 790.23 s (158.05 s) | 1,294.38 s (258.88 s) | 1 / 4 | 5/5 |
+
+Trial wall is Harbor's own timing, as in the tables above. Including launcher start and stop, the five runs took 1,398.3 s. No provider bill was observed (`actualBillingUsd: null`).
+
+| Task | Outcome | Calls, in order | Sw / Eff | Uncached / cached / output | Cache hit | Ref cost | Med latency | Agent / trial wall | What ended it |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| `nesquena__hermes-webui-330_interface` | Failed (4/8 verifier tests) | 5 Gemini@low, 19 Sol@med | 1 / 0 | 62,005 / 489,031 / 3,873 | 88.75% | $0.17682 | 3,350.5 ms | 172.9 s / 224.4 s | 24-turn limit |
+| `pyinfra-dev__pyinfra-1679_interface` | Failed (12/13) | 24 Gemini@low | 0 / 0 | 82,034 / 313,967 / 14,429 | 79.28% | $0.07010 | 2,522.5 ms | 173.0 s / 221.9 s | 24-turn limit |
+| `copier-org__copier-2646` | **Passed** (7/7) | Sol: 3@med, 3@low, 8@med, 10@high | 0 / 3 | 60,641 / 323,328 / 4,887 | 84.21% | $0.20248 | 3,471.0 ms | 189.1 s / 296.3 s | 24-turn limit |
+| `olofk__fusesoc-776_interface` | Failed (13/15, no edit made) | 2 Sol@med | 0 / 0 | 4,625 / 0 / 39 | 0.00% | $0.00964 | 20,422.0 ms | 50.5 s / 101.6 s | **Router block: `latency_exceeded`** |
+| `sigma67__ytmusicapi-909_interface` | Failed (5 passed, 20 failed, 14 errors) | Sol: 23@med, 1@high | 0 / 1 | 37,183 / 323,840 / 3,615 | 89.70% | $0.14290 | 5,274.5 ms | 204.8 s / 450.2 s | 24-turn limit |
+
+### Reference cost next to the earlier runs (descriptive only)
+
+| Compared with | All five tasks | Without `fusesoc` |
+|---|---:|---:|
+| Original A ($0.78038) | -22.9% | -9.8% |
+| Original Best ($0.68277) | -11.8% | **+14.3%** |
+| Reproduced A ($0.90107) | -33.2% | -19.5% |
+| Reproduced Best ($0.71904) | -16.3% | **+4.95%** |
+
+The pass rate is the same 1/5 in every A and Best run, and it was always `copier`. With one attempt per task, and reruns of unchanged code differing by 5% (Best) and 15% (A), these differences cannot be credited to the changes.
+
+**Where it did worse:** against original A it cost more on `copier` (+10.1%). Against original Best it cost more on `copier` (+91.8%) and `hermes-webui` (+56.6%). Median latency was higher than in all earlier A and Best runs. `fusesoc` did not get past reading.
+
+### What the router did
+
+- **First model choice:** Gemini on `hermes-webui` and `pyinfra`, whose workspaces were verified as ordinary. Sol on the other three: `copier` could not be verified, `ytmusicapi` contains `auth` folders, and the `fusesoc` request matched the complexity phrase "root cause".
+- **One physical switch** (`hermes-webui`, call 6, Gemini@low to Sol@medium). A denied search made the scope unknown, so the safety floor required the frontier model. It was a safety move, not a saving: staying was estimated at $0.00190 and switching at $0.02341. The switched call cost $0.01627, all uncached. The next call was also fully uncached ($0.03246 against an estimated $0.01590).
+- **Four effort changes:** three on `copier` (down once, up twice after failures) and one on `ytmusicapi` (up after a failed test).
+- **No return to Gemini from Sol:** it was rejected 24 times because Pi cannot replay the signature Gemini needs.
+- **Delegation:** requested once (`pyinfra`) and refused as uneconomical (estimated $0.01342 against $0.00257 directly). No child call ran.
+- **Provider limits:** no provider errors and no retries. Pacing delayed five Gemini calls on `pyinfra` by 73.8 s in total.
+- **Estimates:** before-call estimates added up to $1.097, 82% above the cost priced from reported usage. The receipts' pinned-A figures add up to $1.196. That is a forecast on observed turns, well above either measured A run, and must not be read as a saving.
