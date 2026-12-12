@@ -1520,12 +1520,12 @@ test("rules engine: four repeated edits keep the escalated Sol tier instead of b
 });
 
 test("only definite pre-generation rejections settle at zero: 5xx, interrupted streams and timeouts stay unknown", (t) => {
-  const outcome = (status, { usageTokens = 0, content = [], headers } = {}) => {
+  const outcome = (status, { usageTokens = 0, content = [], headers, errorMessage = status === null ? "socket hang up" : "failed" } = {}) => {
     const h = harness(t, "weighted", { overrides: retryPolicy, providerSettings: boundedSettings });
     const routed = h.route(request());
     if (status !== null) h.handlers.get("after_provider_response")({ status, headers });
     h.handlers.get("message_end")({ message: { ...routed.model, role: "assistant", model: routed.model.id,
-      thinkingLevel: routed.thinkingLevel, stopReason: "error", errorMessage: status === null ? "socket hang up" : "failed", durationMs: 5,
+      thinkingLevel: routed.thinkingLevel, stopReason: "error", errorMessage, durationMs: 5,
       content, usage: { input: 0, output: usageTokens, cacheRead: 0, cacheWrite: 0, totalTokens: usageTokens } } });
     return h.readTrace().find((entry) => entry.type === "call").budgetAfter;
   };
@@ -1536,6 +1536,9 @@ test("only definite pre-generation rejections settle at zero: 5xx, interrupted s
     "a 5xx is not proof that nothing was generated: it is held as unverified, never settled at zero");
   assert.ok(overloaded.unverifiedBoundUsd > 0 && overloaded.referenceEstimatedUsd === 0, "the bound is held, not counted as spend");
   assert.equal(outcome(null).unknownCalls, 1, "a dropped connection is ambiguous");
+  assert.equal(outcome(null, { errorMessage: "service temporarily unavailable" }).unknownCalls, 1, "wording alone, without an HTTP status, is not held");
+  assert.equal(outcome(503, { content: [{ type: "text", text: "partial" }] }).unknownCalls, 1, "a 503 after output stays unknown");
+  assert.equal(outcome(408).unknownCalls, 1, "a timeout stays unknown");
   assert.equal(outcome(200).unknownCalls, 1, "an error after a 200 means the stream was interrupted");
   assert.equal(outcome(429, { content: [{ type: "text", text: "partial" }] }).unknownCalls, 1, "output present means it was not a clean rejection");
   assert.equal(outcome(429, { usageTokens: 7 }).unknownCalls, 1, "reported usage is never discarded");

@@ -52,7 +52,7 @@ Words such as "race condition" or "refactor" in a request to change or diagnose 
 
 ## Pacing, retries and the output cap (0.4.0)
 
-`rateLimits` spaces requests per provider, counting delegated child calls. `retry` bounds repeats of a failed request and the longest wait. A provider rejection with no output (for example HTTP 429) is recorded at zero cost. An overloaded provider (HTTP 5xx) that returns no usage and no content may or may not have billed: the call's worst-case cost is held against the ceiling, never counted as spend or tokens, the receipt says accounting is incomplete, and the retry may run. Any other missing usage is unknown and blocks further spending. `reservation` sizes the amount held before each call and caps its output tokens. If the cap cannot be written into the request, the request is not sent.
+`rateLimits` spaces requests per provider, counting delegated child calls. `retry` bounds repeats of a failed request and the longest wait. A provider rejection with no output (for example HTTP 429) is recorded at zero cost. An overloaded provider (HTTP 5xx) that returns no usage and no content may or may not have billed: the estimated upper cost it was admitted at is held against the ceiling for the rest of the task, never counted as spend or tokens, the receipt says accounting is incomplete, and the retry may run. The held amount is an estimate, not a limit the provider guarantees. The same rule applies to delegated calls. Any other missing usage is unknown and blocks further spending. `reservation` sizes the amount held before each call and caps its output tokens. If the cap cannot be written into the request, the request is not sent.
 
 ## Trusted scope and dispatch
 

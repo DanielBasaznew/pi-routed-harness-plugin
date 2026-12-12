@@ -132,6 +132,23 @@ test("timeout, cancellation and provider failure release reservations and accoun
   assert.equal(failed.budgetAfter.unknownCalls, 1);
 });
 
+test("a child holds exactly one HTTP 5xx, and only under a retry policy", async () => {
+  const overloaded = (times, status = 503) => (_model, _context, options) => {
+    for (let i = 0; i < times; i++) options.onResponse({ status, headers: {} });
+    return response({ ...message, stopReason: "error", errorMessage: "overloaded", content: [],
+      usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0 } });
+  };
+  const counts = async (overrides) => {
+    const { budgetAfter } = await execute(overrides);
+    return [budgetAfter.unknownCalls, budgetAfter.unverifiedCalls, budgetAfter.unverifiedBoundUsd, budgetAfter.reservedUsd];
+  };
+  assert.deepEqual(await counts({ holdOverload: true, stream: overloaded(1) }), [0, 1, 0.06, 0]);
+  assert.deepEqual(await counts({ stream: overloaded(1) }), [1, 0, 0, 0]);
+  assert.deepEqual(await counts({ holdOverload: true, stream: overloaded(2) }), [1, 0, 0, 0]);
+  assert.deepEqual(await counts({ holdOverload: true, stream: overloaded(0) }), [1, 0, 0, 0]);
+  assert.deepEqual(await counts({ holdOverload: true, stream: overloaded(1, 408) }), [1, 0, 0, 0]);
+});
+
 test("invalid output, tool requests, missing usage and model substitution fail closed", async () => {
   for (const [mutation, status] of [
     [{ content: [] }, "invalid_output"],

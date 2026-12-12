@@ -6,7 +6,7 @@ import type { Recommendation, RoutingContext, RoutingEngine, WorkType } from "./
 import { evaluatePolicy, type PolicyDecision, type PolicyInput, type PolicyModel } from "./policy.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath } from "./scope.ts";
-import { classifyFailure, isUnbilledRejection } from "./provider-errors.ts";
+import { classifyFailure, isHeldOverload, isUnbilledRejection } from "./provider-errors.ts";
 
 const childSystem = "Complete the bounded subtask using only the supplied text and snapshots. Return a concise text result.";
 export const MAX_INLINE_SUBTASK_BYTES = 16_384;
@@ -327,6 +327,8 @@ export async function runBoundedChild(input: {
   signal?: AbortSignal;
   reference?: boolean;
   allowResolvedSize?: boolean;
+  /** Same condition as the parent: only a policy with bounded retries holds an overloaded call instead of blocking. */
+  holdOverload?: boolean;
 }) {
   const { spec, approved, physical, budget, subtaskId, ceilingUsd, upperBoundUsd } = input;
   const reference = Boolean(input.reference);
@@ -415,7 +417,8 @@ export async function runBoundedChild(input: {
   const unbilledRejection = Boolean(failure && isUnbilledRejection(failure, { producedOutput: false }));
   const rejectedOutcome = unbilledRejection ? budget.settleChildRejected(subtaskId) : null;
   // An overloaded provider that returned nothing: whether it billed is unknown, so keep the reservation as a bound.
-  const heldOutcome = failure?.kind === "overloaded" && !transportSignal.aborted ? budget.settleChildUnverified(subtaskId) : null;
+  const heldOutcome = input.holdOverload && !transportSignal.aborted
+    && isHeldOverload(failure, { responses: responseCount, producedOutput: googleResponseIds.size > 0 }) ? budget.settleChildUnverified(subtaskId) : null;
   const reconciliation = rejectedOutcome ? null : heldOutcome ?? budget.reconcileChild(subtaskId, usage, input.rates, attempted,
     ambiguousCharge || transportSignal.aborted || status === "provider_failure");
   if (failure) status = failure.kind === "rate_limited" ? "rate_limited" : "provider_failure";

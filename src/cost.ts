@@ -347,8 +347,9 @@ export class TaskBudget {
 
   /**
    * Settles an overloaded request (5xx) that returned no usage and no content. Whether it was billed is not known, so
-   * the worst case the call was admitted for is held against the ceiling. It is never counted as spend or tokens, and
-   * the task's accounting is reported as incomplete. Holding the bound keeps the ceiling safe and lets a retry run.
+   * the upper estimate the call was admitted at is held against the ceiling for the rest of the task. It is never
+   * counted as spend or tokens, and the task's accounting is reported as incomplete. The amount is an estimate (input
+   * projection with a safety factor, requested output cap, upper rates), not a limit the provider guarantees.
    */
   settleUnverified(id: string, boundUsd: number) {
     if (!Number.isFinite(boundUsd) || boundUsd < 0 || !this.pendingRequests.delete(id)) return null;

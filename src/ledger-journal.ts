@@ -36,6 +36,6 @@ export function readLedgerJournal(path: string) {
   const partial = lines.pop() !== "";
   let latest: (LedgerCheckpoint & { taskId: string }) | undefined;
   for (const line of lines) latest = JSON.parse(line);
-  return { latest, partial, incomplete: partial || !latest || latest.budget.unknownCalls > 0
+  return { latest, partial, incomplete: partial || !latest || latest.budget.unknownCalls > 0 || (latest.budget.unverifiedCalls ?? 0) > 0
     || latest.pendingRequestIds.length > 0 || latest.reservations.length > 0 };
 }

@@ -232,6 +232,7 @@ def test_answer():
         assert not Path(path).exists(), path
     # A private, empty home: tools that expand "~" work, and nothing of the host's home is visible.
     assert Path.home() == Path("/tmp")
+    assert not [entry for entry in Path.home().iterdir() if not entry.name.startswith("pytest")]
     assert not Path(${JSON.stringify(process.env.HOME)}).exists()
     try:
         Path("src/answer.py").write_text("overwrite")

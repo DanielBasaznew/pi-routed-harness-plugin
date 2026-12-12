@@ -32,6 +32,9 @@ test("durable journal retains unfinished internal calls and child reservations f
   assert.equal(recovered.incomplete, false);
   assert.equal(recovered.latest.budget.providerReportedUsd, 0.02);
   assert.throws(() => createLedgerJournal(directory, "task"), { code: "EEXIST" });
+  budget.beginRequest("overloaded");
+  budget.settleUnverified("overloaded", 0.01);
+  assert.equal(readLedgerJournal(path).incomplete, true, "a held call is not complete accounting after recovery");
   appendFileSync(path, '{"interrupted":');
   recovered = readLedgerJournal(path);
   assert.equal(recovered.partial, true);

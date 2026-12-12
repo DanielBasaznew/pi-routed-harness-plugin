@@ -119,6 +119,18 @@ test("offline rehearsal (overload): retries stay bounded", (t) => {
   const receipt = records.find((record) => record.type === "task_receipt");
   assert.equal(receipt.accountingComplete, false);
   assert.equal(receipt.budget.unverifiedCalls, 3);
+  assert.equal(receipt.status, "provider_unavailable", "an outage is not reported as a routing failure");
+  const held = records.filter((record) => record.type === "call").map((call) => call.reconciliation.boundUsd);
+  assert.ok(Math.abs(receipt.budget.unverifiedBoundUsd - held.reduce((sum, usd) => sum + usd, 0)) < 1e-12, "held amounts accumulate");
+});
+
+test("offline rehearsal (overload): held amounts use up the ceiling, so retries stop when it would be exceeded", (t) => {
+  const probe = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "1" }).records.find((record) => record.type === "call");
+  const bound = probe.reconciliation.boundUsd;
+  const { sent, records } = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "99" }, [], adaptive,
+    (policy) => ({ ...policy, referenceCostCeilingUsd: bound * 1.5 }));
+  assert.equal(sent.length, 1, "the second attempt does not fit beside the held first one");
+  assert.ok(records.some((record) => record.type === "route_blocked" && JSON.stringify(record).includes("budget_exceeded")));
 });
 
 // ---- Delegation lifecycle through real Pi: a scripted GPT parent calls task_delegate, the child goes to Gemini. ----

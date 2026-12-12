@@ -13,7 +13,7 @@ import {
   type CacheObservation, type CacheState, type CallIdentity, type HorizonForecast, type OutputTokenBasis, type ReportedUsage, type TaskHorizonInput,
 } from "./cost.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
-import { classifyFailure, isUnbilledRejection, type FailureClassification } from "./provider-errors.ts";
+import { classifyFailure, isHeldOverload, isUnbilledRejection, type FailureClassification } from "./provider-errors.ts";
 import { ProviderPacer } from "./pacing.ts";
 import { applyOutputCap, canCapOutput, unsendablePayload } from "./output-cap.ts";
 import { isProbeRead, ScopeTracker } from "./scope.ts";
@@ -650,7 +650,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       const outcome = await runBoundedChild({
         spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
         ceilingUsd: delegateCeiling, upperBoundUsd: bound, signal: input.signal ?? ctx.signal, reference: Boolean(referenceMode),
-        allowResolvedSize: resolvedFileRefPaths.length > 0,
+        allowResolvedSize: resolvedFileRefPaths.length > 0, holdOverload: Boolean(configState.config?.retry?.maxAttempts),
         stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
       });
       // reservedUsd is zero only when the child was refused before sending, so nothing used the provider's quota.
@@ -964,9 +964,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       && isUnbilledRejection(failure, { producedOutput }));
     const settledAtZero = unbilled || Boolean(notDispatched);
     const reservedBoundUsd = call.probeEstimate.proposed?.modeledColdCostUsd ?? null;
-    // An overloaded provider that returned nothing: hold the admitted worst case so a bounded retry can still run.
-    const unverifiedBoundUsd = !settledAtZero && failure?.kind === "overloaded" && !producedOutput
-      && attempts.responseCount <= 1 && googleResponseIds.size === 0 && configState.config?.retry?.maxAttempts
+    // An overloaded provider that returned nothing: hold the admitted estimate so a bounded retry can still run.
+    const unverifiedBoundUsd = isHeldOverload(failure, { responses: attempts.responseCount, producedOutput: producedOutput || googleResponseIds.size > 0 })
+      && configState.config?.retry?.maxAttempts
       ? reservedBoundUsd : null;
     const reconciled = settledAtZero ? ledger.settleRejected(call.requestId)
       : unverifiedBoundUsd !== null ? ledger.settleUnverified(call.requestId, unverifiedBoundUsd) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),

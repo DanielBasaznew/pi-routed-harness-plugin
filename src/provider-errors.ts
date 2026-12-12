@@ -96,4 +96,12 @@ export function isUnbilledRejection(failure: FailureClassification, evidence: Pi
   return failure.kind === "rejected" && failure.status !== null && definiteRejections.has(failure.status);
 }
 
+/**
+ * True for exactly one observed HTTP 5xx with no output. It may have been billed, so it is never free, but its cost can
+ * be held at the admitted estimate. Text-only evidence, several responses, timeouts and interrupted streams stay unknown.
+ */
+export function isHeldOverload(failure: FailureClassification | null, observed: { responses: number; producedOutput: boolean }): boolean {
+  return failure?.kind === "overloaded" && failure.status !== null && observed.responses === 1 && !observed.producedOutput;
+}
+
 const definiteRejections: ReadonlySet<number> = new Set([400, 401, 403, 404, 413, 422]);

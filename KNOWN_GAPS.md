@@ -10,7 +10,7 @@
 - Costs are reference estimates from published prices. No provider bill was observed, and GPT-6.2 Sol runs on a subscription.
 - The evaluated policy (0.4.0, with pacing) is newer than the configuration first frozen at `76a1475`. It was written **after** the first official results were known, and its pacing and retries address the rate-limit failures seen there. Any run with it on the held-out tasks is a revised evaluation, not a first result on unseen tasks.
 - A **Best, after fix** run is not a like-for-like comparison with the original A, B and Best. Code, policy version (0.4.0 against 0.3.0), pacing, retries, an 8,192-token output cap, scope detection, escalation rules and the sandbox all differ, A and B are not rerun with them, each task still gets one attempt, and the changes were made knowing the held-out results. It shows what the improved plugin did, not how much the routing changes saved.
-- A held bound for an overloaded request (HTTP 5xx) is a worst-case estimate, not an observed charge. That task's accounting is reported as incomplete.
+- A held bound for an overloaded request (HTTP 5xx) is an upper estimate (projected input with a safety factor, requested output cap), not an observed charge and not a guaranteed maximum. That task's accounting is reported as incomplete.
 - Waiting for a provider limit counts against the task deadline. This affects Gemini most (12 requests and 200,000 tokens per minute).
 
 ## Routing
