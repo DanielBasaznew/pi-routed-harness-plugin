@@ -1,0 +1,15 @@
+{
+  "reproductionLabel": "reproduction_76a1475",
+  "sourceCommit": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+  "mode": "B",
+  "taskId": "olofk__fusesoc-776_interface",
+  "trialDir": "olofk__fusesoc-776_interface__WYe96EQ",
+  "privateArchivePath": "~/10academy/evidence-archive/official-76a1475-reproduction/B/job/2026-12-12__12-28-25/olofk__fusesoc-776_interface__WYe96EQ",
+  "sourceChecksumsSha256": {
+    "result.json": "2b60be1390aa9ae3f435d0f744870972c80c9428e23f2f843e14220d3ee519f9",
+    "trace.jsonl": "c69fb1b7de1e2570efed6fe00af751fc19a1a48c06c114eab8988025f969576c",
+    "ledger.jsonl": "a87dac83b14dac58517454488f81d34ed507f284850a10f02a7888fea3f35ef5",
+    "trajectory.json": "bade97e51aedef47b67d1c58b96bf90ec10397bab2c23dbcbaffde88e9c630d4",
+    "reward.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+  }
+}

@@ -1,0 +1,146 @@
+{
+    "schema_version": 1,
+    "id": "dd639c05-0070-4170-9af8-2824f276aa50",
+    "task_name": "swe-rebench/sigma67__ytmusicapi-909_interface",
+    "trial_name": "sigma67__ytmusicapi-909_interfac__45Domsg",
+    "trial_uri": "file://~/10academy/evidence-archive/official-76a1475-reproduction/B/job/2026-12-12__12-28-25/sigma67__ytmusicapi-909_interfac__45Domsg",
+    "task_id": {
+        "path": "/tmp/routed-benchmark-4yhlg0ap/tasks/sigma67__ytmusicapi-909_interface"
+    },
+    "source": "tasks",
+    "task_checksum": "5f6d11d2ec2ceb04a57d3fb57600956d3ffd85f073ccd5f6ea27ae35e276cfd4",
+    "config": {
+        "schema_version": 1,
+        "task": {
+            "path": "/tmp/routed-benchmark-4yhlg0ap/tasks/sigma67__ytmusicapi-909_interface",
+            "git_url": null,
+            "git_commit_id": null,
+            "name": null,
+            "ref": null,
+            "overwrite": false,
+            "download_dir": null,
+            "source": "tasks"
+        },
+        "trial_name": "sigma67__ytmusicapi-909_interfac__45Domsg",
+        "trials_dir": "~/10academy/evidence-archive/official-76a1475-reproduction/B/job/2026-12-12__12-28-25",
+        "install_only": false,
+        "timeout_multiplier": 1.0,
+        "agent_timeout_multiplier": null,
+        "verifier_timeout_multiplier": null,
+        "agent_setup_timeout_multiplier": null,
+        "environment_build_timeout_multiplier": null,
+        "agent": {
+            "name": "harbor_adapter:RoutedHarnessPi",
+            "import_path": null,
+            "model_name": "routed-harness/coding",
+            "base_url": null,
+            "model_api_key_name": null,
+            "model_api_format": null,
+            "skip_model_parsing": false,
+            "n_concurrent": null,
+            "concurrency_group": null,
+            "skills": [],
+            "override_timeout_sec": null,
+            "override_setup_timeout_sec": null,
+            "max_timeout_sec": null,
+            "resume_trajectory": false,
+            "load_trajectory": null,
+            "extra_allowed_hosts": [
+                "chatgpt.com",
+                "generativelanguage.googleapis.com"
+            ],
+            "kwargs": {
+                "benchmark_mode": "B",
+                "benchmark_manifests": "/tmp/routed-benchmark-4yhlg0ap/manifests",
+                "benchmark_policy": "/tmp/routed-benchmark-4yhlg0ap/policy.json",
+                "engine": "weighted",
+                "credential_file": "/dev/shm/routed-benchmark-auth-eu11tvlc/auth.json"
+            },
+            "mcp_servers": []
+        },
+        "user_agent": null,
+        "environment": {
+            "type": "docker",
+            "import_path": null,
+            "force_build": false,
+            "delete": true,
+            "stream": false,
+            "record": false,
+            "cpu_enforcement_policy": "auto",
+            "memory_enforcement_policy": "auto",
+            "override_cpus": null,
+            "override_memory_mb": null,
+            "override_storage_mb": null,
+            "override_gpus": null,
+            "override_tpu": null,
+            "mounts": null,
+            "extra_docker_compose": [
+                "/tmp/routed-benchmark-4yhlg0ap/security.yaml"
+            ],
+            "kwargs": {},
+            "extra_allowed_hosts": []
+        },
+        "verifier": {
+            "override_timeout_sec": null,
+            "max_timeout_sec": null,
+            "disable": false
+        },
+        "override_error_policy": {},
+        "artifacts": [],
+        "extra_instruction_paths": [],
+        "extra_instructions": [],
+        "job_id": "60b337f5-b14d-4392-b79c-386435474966",
+        "source_trial": null
+    },
+    "agent_info": {
+        "name": "pi",
+        "version": "1.8.0",
+        "model_info": {
+            "name": "routed-harness/coding",
+            "provider": "routed-harness"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 435344,
+        "n_cache_tokens": 325037,
+        "n_output_tokens": 751,
+        "cost_usd": 0.04472071,
+        "model_usage": {
+            "routed-harness/coding": {
+                "n_input_tokens": 435344,
+                "n_cache_tokens": 325037,
+                "n_output_tokens": 751,
+                "cost_usd": 0.04472071
+            }
+        },
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 0.0
+        }
+    },
+    "verifier_environment_mode": "shared",
+    "exception_info": null,
+    "started_at": "2026-12-12T09:33:22.191132Z",
+    "finished_at": "2026-12-12T09:35:36.873003Z",
+    "environment_setup": {
+        "started_at": "2026-12-12T09:33:22.193777Z",
+        "finished_at": "2026-12-12T09:33:30.939646Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-12-12T09:33:30.939684Z",
+        "finished_at": "2026-12-12T09:33:38.992699Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-12-12T09:33:38.992835Z",
+        "finished_at": "2026-12-12T09:35:30.554553Z"
+    },
+    "verifier": {
+        "started_at": "2026-12-12T09:35:30.973551Z",
+        "finished_at": "2026-12-12T09:35:32.716678Z"
+    },
+    "step_results": null,
+    "reward_valid": true
+}

@@ -1,0 +1,15 @@
+{
+  "reproductionLabel": "reproduction_76a1475",
+  "sourceCommit": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+  "mode": "B",
+  "taskId": "nesquena__hermes-webui-330_interface",
+  "trialDir": "nesquena__hermes-webui-330_inter__wZYa72A",
+  "privateArchivePath": "~/10academy/evidence-archive/official-76a1475-reproduction/B/job/2026-12-12__12-28-25/nesquena__hermes-webui-330_inter__wZYa72A",
+  "sourceChecksumsSha256": {
+    "result.json": "d77558c9e6c814b3488c4c1a854169372de58e90955f84f3f957407129d1b5c1",
+    "trace.jsonl": "8891f12ae504cc6b13ad1aed5adafe8d4f32508d2c59939b9c761ad2212cdeea",
+    "ledger.jsonl": "b1b498fc429c8cd1007f91cf42f9e29d5a32e6535bfa6475b0b93f433bd62754",
+    "trajectory.json": "9216ccb3be83ea5b1c94f2f91c82d3552fe269c7dc53ec78f1ff5fecf5b024bb",
+    "reward.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+  }
+}

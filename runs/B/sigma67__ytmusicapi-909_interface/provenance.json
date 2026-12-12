@@ -1,0 +1,15 @@
+{
+  "reproductionLabel": "reproduction_76a1475",
+  "sourceCommit": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+  "mode": "B",
+  "taskId": "sigma67__ytmusicapi-909_interface",
+  "trialDir": "sigma67__ytmusicapi-909_interfac__45Domsg",
+  "privateArchivePath": "~/10academy/evidence-archive/official-76a1475-reproduction/B/job/2026-12-12__12-28-25/sigma67__ytmusicapi-909_interfac__45Domsg",
+  "sourceChecksumsSha256": {
+    "result.json": "bf4ca3c9b8b584edaf422052c50fd2841e876fd2f52fb929ddce90b15fd9f8d8",
+    "trace.jsonl": "5dba2ba9cc719d7e75db7c94fb4a369dacd57c7509be190c70abce1b1a183dcc",
+    "ledger.jsonl": "66e64e1c8545a337a37030edc40dfe24b9032d912b5b5027ef7a3741158ff9a9",
+    "trajectory.json": "49ead404462e3de37b8176135f922aae1222499a23dc3b8be887dce2747f0cbe",
+    "reward.txt": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+  }
+}
