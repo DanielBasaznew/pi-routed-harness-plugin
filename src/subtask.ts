@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import type { Api, AssistantMessage, Context, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { compareCalls, estimateCall, parseRateCard, projectPrefix, type BudgetSnapshot, type LatencyEstimate, type RateCard, type TaskBudget } from "./cost.ts";
-import type { RoutingEngine, WorkType } from "./engines.ts";
+import type { Recommendation, RoutingContext, RoutingEngine, WorkType } from "./engines.ts";
 import { evaluatePolicy, type PolicyDecision, type PolicyInput, type PolicyModel } from "./policy.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath } from "./scope.ts";
 
 const childSystem = "Complete the bounded subtask using only the supplied text and snapshots. Return a concise text result.";
+export const MAX_INLINE_SUBTASK_BYTES = 16_384;
+export const MAX_RESOLVED_SUBTASK_BYTES = 64 * 1024;
 const childDocPattern = /^(?:(?:please|first)\s+)*(?:summarize|summarise|document|draft|explain|describe)\b|\b(?:summary|documentation|docs|docstring|notes?|changelog|review)\b/i;
 const childExplorePattern = /^(?:(?:please|first)\s+)*(?:read|list|show|locate|find|search|inspect|identify|extract|check)\b/i;
 
@@ -24,30 +26,87 @@ export interface SubtaskSpec {
   instructions: string;
   context: string;
   files: { path: string; content: string }[];
+  filePaths?: string[];
   maxOutputTokens: number;
   timeoutMs: number;
 }
 
-export function parseSubtask(value: unknown): SubtaskSpec | null {
+export function parseSubtask(
+  value: unknown,
+  options: { allowFilePaths?: boolean; maxBytes?: number } = {},
+): SubtaskSpec | null {
   if (!value || typeof value !== "object") return null;
   const spec = value as SubtaskSpec;
-  const keys = ["reason", "instructions", "context", "files", "maxOutputTokens", "timeoutMs"];
+  const allowFilePaths = Boolean(options.allowFilePaths);
+  const maxBytes = options.maxBytes ?? MAX_INLINE_SUBTASK_BYTES;
+  const keys = allowFilePaths
+    ? ["reason", "instructions", "context", "files", "filePaths", "maxOutputTokens", "timeoutMs"]
+    : ["reason", "instructions", "context", "files", "maxOutputTokens", "timeoutMs"];
   if (Object.keys(spec).some((key) => !keys.includes(key))
     || typeof spec.reason !== "string" || !spec.reason.trim() || spec.reason.length > 240
     || typeof spec.instructions !== "string" || !spec.instructions.trim()
-    || typeof spec.context !== "string" || !Array.isArray(spec.files) || spec.files.length > 8
+    || typeof spec.context !== "string"
+    || (allowFilePaths && spec.files !== undefined && !Array.isArray(spec.files))
+    || (!allowFilePaths && !Array.isArray(spec.files))
+    || (spec.filePaths !== undefined && !Array.isArray(spec.filePaths))
     || !Number.isSafeInteger(spec.maxOutputTokens) || spec.maxOutputTokens < 1 || spec.maxOutputTokens > 1024
     || !Number.isSafeInteger(spec.timeoutMs) || spec.timeoutMs < 1 || spec.timeoutMs > 120_000) return null;
+  const rawFiles = spec.files ?? [];
+  const rawFilePaths = spec.filePaths ?? [];
+  if (rawFiles.length + rawFilePaths.length > 8) return null;
   const files: SubtaskSpec["files"] = [];
   const paths = new Set<string>();
-  for (const entry of spec.files) {
+  for (const entry of rawFiles) {
     if (!entry || !validPath(entry.path) || typeof entry.content !== "string" || paths.has(entry.path.toLowerCase())) return null;
     paths.add(entry.path.toLowerCase());
     files.push({ path: entry.path, content: entry.content });
   }
-  const parsed = { reason: spec.reason, instructions: spec.instructions, context: spec.context, files,
-    maxOutputTokens: spec.maxOutputTokens, timeoutMs: spec.timeoutMs };
-  return Buffer.byteLength(JSON.stringify(parsed)) <= 16_384 ? parsed : null;
+  const filePaths: string[] = [];
+  for (const refPath of rawFilePaths) {
+    if (!validPath(refPath) || paths.has(refPath.toLowerCase())) return null;
+    paths.add(refPath.toLowerCase());
+    filePaths.push(refPath);
+  }
+  const parsed: SubtaskSpec = {
+    reason: spec.reason,
+    instructions: spec.instructions,
+    context: spec.context,
+    files,
+    ...(filePaths.length ? { filePaths } : {}),
+    maxOutputTokens: spec.maxOutputTokens,
+    timeoutMs: spec.timeoutMs,
+  };
+  return Buffer.byteLength(JSON.stringify(parsed)) <= maxBytes ? parsed : null;
+}
+
+export function resolveSubtaskFiles(
+  spec: SubtaskSpec,
+  readFile: (path: string) => string,
+  maxResolvedBytes = MAX_RESOLVED_SUBTASK_BYTES,
+): { resolved: SubtaskSpec; resolvedFromFilePaths: string[]; resolvedBytes: number } | null {
+  const filePaths = spec.filePaths ?? [];
+  const existing = new Set(spec.files.map((entry) => entry.path.toLowerCase()));
+  const resolvedFiles = [...spec.files];
+  const resolvedFromFilePaths: string[] = [];
+  for (const path of filePaths) {
+    if (existing.has(path.toLowerCase())) return null;
+    existing.add(path.toLowerCase());
+    const content = readFile(path);
+    resolvedFiles.push({ path, content });
+    resolvedFromFilePaths.push(path);
+  }
+  if (resolvedFiles.length > 8) return null;
+  const resolved: SubtaskSpec = {
+    reason: spec.reason,
+    instructions: spec.instructions,
+    context: spec.context,
+    files: resolvedFiles,
+    maxOutputTokens: spec.maxOutputTokens,
+    timeoutMs: spec.timeoutMs,
+  };
+  const resolvedBytes = Buffer.byteLength(JSON.stringify(resolved));
+  if (resolvedBytes > maxResolvedBytes) return null;
+  return { resolved, resolvedFromFilePaths, resolvedBytes };
 }
 
 export function freshContext(spec: SubtaskSpec): Context {
@@ -62,17 +121,12 @@ export function freshContext(spec: SubtaskSpec): Context {
 
 type ChildModel = { physical: Model<Api>; thinkingLevels: PolicyInput["availableModels"][number]["thinkingLevels"]; rates?: RateCard };
 
-export function planSubtask(spec: SubtaskSpec, input: {
-  engine: RoutingEngine | undefined;
+export function buildSubtaskRoutingContext(spec: SubtaskSpec, input: {
   configState: PolicyInput["configState"];
-  candidates: ChildModel[];
   scope: PolicyInput["observedScope"];
-  budget: BudgetSnapshot;
-  latency: (model: string, level: string) => LatencyEstimate | null;
   enforce?: PolicyInput["enforce"];
   trustedPaths?: readonly string[] | null;
 }) {
-  const context = freshContext(spec);
   const tools = { results: 0, openFailures: 0, failedTestCommands: 0, repeatedFailures: 0, recoveredTestCommands: 0 };
   const sensitive = classifyScope(spec.files.map(({ path }) => path), input.configState.config?.sensitive.pathPrefixes ?? []);
   const trustedOrdinary = Boolean(
@@ -93,9 +147,28 @@ export function planSubtask(spec: SubtaskSpec, input: {
     opaqueActions: input.scope?.opaqueActions ?? 0,
   };
   const workType = classifySubtaskWorkType(spec, observedScope.classification);
-  const recommendation = input.engine?.recommend({
+  const routingContext: RoutingContext = {
     reason: "user", complexity: "unknown", scope: observedScope.classification, workType, previousModel: null, tools,
-  }) ?? null;
+  };
+  return { tools, trustedOrdinary, observedScope, workType, routingContext };
+}
+
+export function planSubtask(spec: SubtaskSpec, input: {
+  engine: RoutingEngine | undefined;
+  recommendation?: Recommendation | null;
+  configState: PolicyInput["configState"];
+  candidates: ChildModel[];
+  scope: PolicyInput["observedScope"];
+  budget: BudgetSnapshot;
+  latency: (model: string, level: string) => LatencyEstimate | null;
+  enforce?: PolicyInput["enforce"];
+  trustedPaths?: readonly string[] | null;
+}) {
+  const context = freshContext(spec);
+  const { tools, trustedOrdinary, observedScope, routingContext } = buildSubtaskRoutingContext(spec, input);
+  const recommendation = input.recommendation !== undefined
+    ? input.recommendation
+    : (input.engine?.recommend(routingContext) ?? null);
   const prefix = projectPrefix([context.systemPrompt, ...context.messages]);
   const candidates = input.candidates.filter(({ physical }) => physical.api !== "pi-virtual");
   const policy = evaluatePolicy({
@@ -129,6 +202,10 @@ export function planSubtask(spec: SubtaskSpec, input: {
 
 export interface DelegationComparison {
   economical: boolean;
+  avoidedParentInputTokens: number | null;
+  avoidedParentInputUsd: number | null;
+  alreadyExposedFileRefs: number;
+  inlineInputTokens: number | null;
   childProposedCostUsd: number | null;
   returnToParentCostUsd: number | null;
   delegationTotalUsd: number | null;
@@ -142,13 +219,16 @@ export function compareDelegationEconomics(input: {
   policy: PolicyDecision;
   parentModel: PolicyModel | null;
   parentRates: RateCard | undefined;
+  resolvedFileRefPaths?: readonly string[];
+  alreadyExposedPaths?: ReadonlySet<string>;
 }): DelegationComparison {
   const approved = input.policy.approved;
   if (!approved) {
     return {
-      economical: false, childProposedCostUsd: null, returnToParentCostUsd: null,
-      delegationTotalUsd: null, directParentEstimatedUsd: null, netSavingsUsd: null,
-      reason: "no approved child model",
+      economical: false, avoidedParentInputTokens: null, avoidedParentInputUsd: null,
+      alreadyExposedFileRefs: 0, inlineInputTokens: null, childProposedCostUsd: null,
+      returnToParentCostUsd: null, delegationTotalUsd: null, directParentEstimatedUsd: null,
+      netSavingsUsd: null, reason: "no approved child model",
     };
   }
   const approvedKey = `${approved.model.provider}/${approved.model.id}`;
@@ -158,36 +238,58 @@ export function compareDelegationEconomics(input: {
   if (!input.parentModel || !input.parentRates || childProposedCostUsd === null) {
     return {
       economical: childProposedCostUsd !== null,
-      childProposedCostUsd, returnToParentCostUsd: null,
+      avoidedParentInputTokens: null, avoidedParentInputUsd: null, alreadyExposedFileRefs: 0,
+      inlineInputTokens: null, childProposedCostUsd, returnToParentCostUsd: null,
       delegationTotalUsd: childProposedCostUsd, directParentEstimatedUsd: null, netSavingsUsd: null,
       reason: childProposedCostUsd === null ? "missing child cost estimate" : "parent comparison rates unavailable",
     };
   }
-  const payloadBytes = Buffer.byteLength(input.spec.instructions) + Buffer.byteLength(input.spec.context)
-    + input.spec.files.reduce((sum, file) => sum + Buffer.byteLength(file.path) + Buffer.byteLength(file.content), 0);
-  const directInputTokens = Math.max(1, Math.ceil(payloadBytes / 3));
+  const refSet = new Set((input.resolvedFileRefPaths ?? []).map((p) => p.toLowerCase()));
+  const exposedSet = new Set([...(input.alreadyExposedPaths ?? [])].map((p) => p.toLowerCase()));
+  let avoidedBytes = 0;
+  let alreadyExposedFileRefs = 0;
+  let inlineBytes = Buffer.byteLength(input.spec.instructions) + Buffer.byteLength(input.spec.context);
+  for (const file of input.spec.files) {
+    const lower = file.path.toLowerCase();
+    const fileBytes = Buffer.byteLength(file.path) + Buffer.byteLength(file.content);
+    if (refSet.has(lower)) {
+      if (exposedSet.has(lower)) alreadyExposedFileRefs++;
+      else avoidedBytes += fileBytes;
+    } else {
+      inlineBytes += fileBytes;
+    }
+  }
+  const avoidedParentInputTokens = avoidedBytes > 0 ? Math.ceil(avoidedBytes / 3) : 0;
+  const inlineInputTokens = Math.max(avoidedBytes > 0 || alreadyExposedFileRefs > 0 ? 0 : 1, Math.ceil(inlineBytes / 3));
+  const directInputTokens = avoidedParentInputTokens + inlineInputTokens;
   const expectedOutputTokens = input.spec.maxOutputTokens;
+  const avoidedParentInputUsd = (avoidedParentInputTokens * input.parentRates.input) / 1e6;
   const directParentEstimatedUsd = (directInputTokens * input.parentRates.input
     + expectedOutputTokens * input.parentRates.output) / 1e6;
   const returnToParentCostUsd = (expectedOutputTokens * input.parentRates.input) / 1e6;
   const delegationTotalUsd = childProposedCostUsd + returnToParentCostUsd;
   const netSavingsUsd = directParentEstimatedUsd - delegationTotalUsd;
-  if (input.parentModel.tier === "economy" && approved.model.tier === "economy" && directInputTokens < 1024) {
+  if (input.parentModel.tier === "economy" && approved.model.tier === "economy" && directInputTokens < 4096) {
     return {
-      economical: false, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      economical: false, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
+      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
       directParentEstimatedUsd, netSavingsUsd,
       reason: "parent is already on the economy tier with lower marginal cost than cold delegation",
     };
   }
   if (netSavingsUsd <= 0) {
     return {
-      economical: false, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      economical: false, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
+      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
       directParentEstimatedUsd, netSavingsUsd,
-      reason: "direct execution on the current model is estimated cheaper or equal to cold child delegation",
+      reason: alreadyExposedFileRefs > 0 && avoidedBytes === 0
+        ? "referenced files were already exposed in parent context; direct execution is estimated cheaper or equal"
+        : "direct execution on the current model is estimated cheaper or equal to cold child delegation",
     };
   }
   return {
-    economical: true, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+    economical: true, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
+    inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
     directParentEstimatedUsd, netSavingsUsd,
     reason: "fresh-context economy delegation saves estimated cost relative to direct parent execution",
   };
@@ -208,6 +310,7 @@ export async function runBoundedChild(input: {
   stream: ChildStream;
   signal?: AbortSignal;
   reference?: boolean;
+  allowResolvedSize?: boolean;
 }) {
   const { spec, approved, physical, budget, subtaskId, ceilingUsd, upperBoundUsd } = input;
   const reference = Boolean(input.reference);
@@ -221,7 +324,10 @@ export async function runBoundedChild(input: {
   if (physical.api === "pi-virtual" || `${physical.provider}/${physical.id}` !== expected || input.rates.model !== expected) {
     return result("model_mismatch");
   }
-  if (!parseRateCard(input.rates) || !parseSubtask(spec) || spec.maxOutputTokens > physical.maxTokens) return result("invalid_limits");
+  const specLimit = input.allowResolvedSize ? MAX_RESOLVED_SUBTASK_BYTES : MAX_INLINE_SUBTASK_BYTES;
+  if (!parseRateCard(input.rates) || !parseSubtask(spec, { maxBytes: specLimit }) || spec.maxOutputTokens > physical.maxTokens) {
+    return result("invalid_limits");
+  }
   if (input.signal?.aborted) return result("cancelled");
   if (!budget.reserveChild(subtaskId, upperBoundUsd, ceilingUsd, reference)) return result("budget_blocked");
   const started = performance.now();

@@ -10,7 +10,10 @@ import { selectEngine } from "../src/engines.ts";
 import extension from "../src/index.ts";
 import { parsePolicy } from "../src/policy.ts";
 import { delegateParentTask } from "../src/probe-task.ts";
-import { freshContext, parseSubtask, planSubtask, runBoundedChild } from "../src/subtask.ts";
+import {
+  compareDelegationEconomics, freshContext, MAX_RESOLVED_SUBTASK_BYTES, parseSubtask, planSubtask,
+  resolveSubtaskFiles, runBoundedChild,
+} from "../src/subtask.ts";
 
 const model = { provider: "synthetic", id: "frontier", api: "synthetic", contextWindow: 4096, maxTokens: 1024 };
 const rates = { model: "synthetic/frontier", source: "synthetic fixture", input: 1, output: 2,
@@ -672,4 +675,155 @@ test("coding task_delegate delegates economical ordinary work, blocks uneconomic
   }, undefined, undefined, econParent.ctx);
   assert.equal(escapeAttempt.isError, true);
   assert.equal(escapeAttempt.details.outcome.category, "policy_rejected");
+
+  // 4. Bounded filePaths reference delegation: parent passes paths without pre-reading content,
+  // harness resolves them cleanly with zero parent-history copy and exact non-double-counted economics.
+  writeFileSync(join(dir, "src/runbook.md"), "# Runbook\n" + "Keep lease fencing strict across failovers. ".repeat(120));
+  writeFileSync(join(dir, "src/huge.md"), "X".repeat(60_000));
+  const refSpecStrict = parseSubtask({
+    reason: "strict reject", instructions: "Summarize runbook", context: "",
+    files: [], filePaths: ["src/runbook.md"], maxOutputTokens: 256, timeoutMs: 5000,
+  });
+  assert.equal(refSpecStrict, null);
+  const refSpecAllowed = parseSubtask({
+    reason: "allow filePaths", instructions: "Summarize runbook", context: "",
+    filePaths: ["src/runbook.md"], maxOutputTokens: 256, timeoutMs: 5000,
+  }, { allowFilePaths: true });
+  assert.ok(refSpecAllowed && refSpecAllowed.filePaths?.length === 1);
+  assert.equal(parseSubtask({
+    reason: "dup path", instructions: "dup", context: "",
+    files: [{ path: "src/runbook.md", content: "a" }],
+    filePaths: ["src/runbook.md"], maxOutputTokens: 64, timeoutMs: 5000,
+  }, { allowFilePaths: true }), null);
+
+  const refManifest = join(dir, "ref-manifest.json");
+  writeFileSync(refManifest, JSON.stringify({
+    read: [], edit: [], repository: { readRoots: ["src", "payments"], editRoots: [] },
+    tests: {}, deadlineMs: 30_000, maxTurns: 10,
+  }));
+  const refParent = makeHarness("Best");
+  process.env.ROUTED_HARNESS_TASK_MANIFEST = refManifest;
+  refParent.handlers.get("session_start")({}, refParent.ctx);
+  const refRoute = refParent.virtuals.get("coding")({
+    reason: "user", messages: [{ role: "user", content: "Refactor complex queue race and summarize src/runbook.md." }], thinkingLevel: "medium",
+  }, refParent.ctx);
+  assert.equal(refRoute.model.id, "gpt-6.2-sol");
+  refParent.handlers.get("after_provider_response")({ status: 200 });
+  refParent.handlers.get("message_end")({
+    message: {
+      role: "assistant", provider: "openai-codex", model: "gpt-6.2-sol", thinkingLevel: "medium",
+      stopReason: "toolUse", durationMs: 50,
+      content: [{ type: "toolCall", id: "del-ref-1", name: "task_delegate", arguments: {} }],
+      usage: { input: 600, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 640 },
+    },
+  });
+  const delRefOk = await refParent.tools.get("task_delegate").execute("del-ref-1", {
+    reason: "summarize runbook",
+    instructions: "Summarize src/runbook.md concisely",
+    context: "",
+    filePaths: ["src/runbook.md"],
+    maxOutputTokens: 256,
+    timeoutMs: 5000,
+  }, undefined, undefined, refParent.ctx);
+  assert.equal(delRefOk.isError, undefined, delRefOk.content[0].text);
+  assert.equal(delRefOk.details.model, "google/gemini-3.5-flash-lite");
+  assert.equal(delRefOk.details.comparison.economical, true);
+  assert.ok(delRefOk.details.comparison.avoidedParentInputTokens > 1500);
+  assert.ok(delRefOk.details.comparison.avoidedParentInputUsd > 0);
+  assert.ok(delRefOk.details.comparison.netSavingsUsd > 0);
+  assert.equal(refParent.getLastChildContext().messages.length, 1);
+  assert.match(refParent.getLastChildContext().messages[0].content, /Keep lease fencing strict/);
+  assert.deepEqual(refParent.getLastChildContext().tools, []);
+
+  // Disallow oversized resolved batch (> MAX_RESOLVED_SUBTASK_BYTES) and sensitive/protected filePaths without calling child.
+  const callsBeforeBlocks = refParent.getStreamCalls();
+  writeFileSync(join(dir, "src/notes2.md"), "B".repeat(12_000));
+  const tooLargeRes = await refParent.tools.get("task_delegate").execute("del-large", {
+    reason: "too large", instructions: "Summarize large docs", context: "",
+    filePaths: ["src/huge.md", "src/notes2.md"], maxOutputTokens: 256, timeoutMs: 5000,
+  }, undefined, undefined, refParent.ctx);
+  assert.equal(tooLargeRes.isError, true);
+  assert.equal(tooLargeRes.details.outcome.category, "validation_error");
+  assert.equal(refParent.getStreamCalls(), callsBeforeBlocks);
+
+  const sensitiveRef = await refParent.tools.get("task_delegate").execute("del-sens-ref", {
+    reason: "sensitive doc", instructions: "Summarize payments ledger", context: "",
+    filePaths: ["payments/ledger.ts"], maxOutputTokens: 256, timeoutMs: 5000,
+  }, undefined, undefined, refParent.ctx);
+  assert.equal(sensitiveRef.isError, true);
+  assert.equal(sensitiveRef.details.outcome.category, "policy_rejected");
+  assert.equal(refParent.getStreamCalls(), callsBeforeBlocks);
+
+  const deniedRef = await refParent.tools.get("task_delegate").execute("del-deny-ref", {
+    reason: "hidden file", instructions: "Read .env", context: "",
+    filePaths: [".env"], maxOutputTokens: 128, timeoutMs: 5000,
+  }, undefined, undefined, refParent.ctx);
+  assert.equal(deniedRef.isError, true);
+  assert.equal(deniedRef.details.outcome.category, "policy_rejected");
+  assert.equal(refParent.getStreamCalls(), callsBeforeBlocks);
+
+  // Verify resolveSubtaskFiles helper rejects duplicates and over-limit resolves cleanly.
+  assert.ok(MAX_RESOLVED_SUBTASK_BYTES === 64 * 1024);
+  assert.equal(resolveSubtaskFiles(refSpecAllowed, () => "x".repeat(70_000)), null);
+
+  // Reading a file via task_read marks it exposed in parent context so delegating it claims 0 avoided parent input.
+  await refParent.tools.get("task_read").execute("read-ref-exposed", { path: "src/runbook.md" });
+  refParent.handlers.get("tool_result")({
+    toolName: "task_read",
+    isError: false,
+    content: [{ type: "text", text: "ok" }],
+    details: { path: "src/runbook.md", workspaceRevision: 0, fileSha256: "abc" },
+  });
+  const delAfterRead = await refParent.tools.get("task_delegate").execute("del-ref-exposed", {
+    reason: "summarize already-read runbook",
+    instructions: "Summarize src/runbook.md",
+    context: "",
+    filePaths: ["src/runbook.md"],
+    maxOutputTokens: 256,
+    timeoutMs: 5000,
+  }, undefined, undefined, refParent.ctx);
+  assert.equal(delAfterRead.isError, true);
+  assert.equal(delAfterRead.details.comparison.alreadyExposedFileRefs, 1);
+  assert.equal(delAfterRead.details.comparison.avoidedParentInputTokens, 0);
+  assert.equal(delAfterRead.details.comparison.avoidedParentInputUsd, 0);
+  assert.equal(delAfterRead.details.comparison.economical, false);
+
+  // Neutral delegation guidelines are exposed identically in Best and pinned A without altering schema.
+  const pinnedForPrompt = makeHarness("A");
+  assert.equal(pinnedForPrompt.tools.get("task_delegate").promptSnippet, refParent.tools.get("task_delegate").promptSnippet);
+  assert.deepEqual(pinnedForPrompt.tools.get("task_delegate").promptGuidelines, refParent.tools.get("task_delegate").promptGuidelines);
+  assert.ok(refParent.tools.get("task_delegate").promptGuidelines.some((g) => /already read/i.test(g)));
+
+  // Route a continuation turn so stayEstimate exists and Stage 4 horizon metadata populates call & task receipts.
+  const contRoute = refParent.virtuals.get("coding")({
+    reason: "continuation",
+    previous: { model: { provider: "openai-codex", id: "gpt-6.2-sol" }, thinkingLevel: "medium" },
+    messages: [
+      { role: "user", content: "Refactor complex queue race and summarize src/runbook.md." },
+      { role: "assistant", content: [{ type: "toolCall", id: "read-ref-exposed", name: "task_read", arguments: { path: "src/runbook.md" } }] },
+      { role: "toolResult", toolCallId: "read-ref-exposed", isError: false, content: [{ type: "text", text: "ok" }] },
+    ],
+    thinkingLevel: "medium",
+  }, refParent.ctx);
+  assert.equal(contRoute.model.id, "gpt-6.2-sol");
+  refParent.handlers.get("after_provider_response")({ status: 200 });
+  refParent.handlers.get("message_end")({
+    message: {
+      role: "assistant", provider: "openai-codex", model: "gpt-6.2-sol", thinkingLevel: "medium",
+      stopReason: "stop", durationMs: 40, content: [{ type: "text", text: "Done." }],
+      usage: { input: 700, output: 20, cacheRead: 500, cacheWrite: 0, totalTokens: 1220 },
+    },
+  });
+
+  // Settling records Stage 4 horizon metadata in call and task receipts.
+  refParent.handlers.get("agent_settled")({ aborted: false });
+  const refTracePath = process.env.ROUTED_HARNESS_TRACE;
+  const refEvents = readFileSync(refTracePath, "utf8").trim().split("\n").map(JSON.parse);
+  const contCall = refEvents.filter((e) => e.type === "call").at(-1);
+  const finalReceipt = refEvents.at(-1);
+  assert.ok(contCall.estimationBasis.horizon);
+  assert.equal(contCall.estimationBasis.horizon.horizonCalls, 4);
+  assert.equal(finalReceipt.type, "task_receipt");
+  assert.equal(finalReceipt.estimationBasis.horizonForecastsObserved, 1);
+  assert.equal(finalReceipt.estimationBasis.latestHorizon.maxForecastTurns, 4);
 });

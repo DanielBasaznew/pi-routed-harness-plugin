@@ -659,3 +659,132 @@ test("task_patch supports non-overlapping multi-hunk edits per file and rejects 
   assert.equal(readFileSync(join(root, "src/second.cjs"), "utf8"), "exports.flag = false;\n");
   assert.equal(readFileSync(join(dir, "outside.txt"), "utf8"), "OUTSIDE\n");
 });
+
+test("permission-aware task_list, revision/sha256 reads, and atomic line-range task_patch", async (t) => {
+  const { root } = setup(t);
+  mkdirSync(join(root, "src"));
+  mkdirSync(join(root, "docs"));
+  writeFileSync(join(root, "src/app.js"), "line1\nline2\nline3\nline4\n");
+  writeFileSync(join(root, "docs/guide.md"), "# Read-only\nDetails\n");
+  const task = new CodingTask(root, {
+    read: [], edit: [],
+    repository: { readRoots: ["src", "docs"], editRoots: ["src"] },
+    tests: { check: "src/app.js" }, deadlineMs: 6000, maxTurns: 10,
+  });
+  t.after(() => task.close());
+
+  const tools = new Map();
+  installCodingTools({ registerTool: (tool) => tools.set(tool.name, tool) }, () => task);
+
+  // task.list() preserves legacy { files, truncated }, while task_list exposes permissions & byte sizes.
+  assert.deepEqual(task.list(), { files: ["docs/guide.md", "src/app.js"], truncated: false });
+  const listRes = await tools.get("task_list").execute("l1", {});
+  const parsedList = JSON.parse(listRes.content[0].text);
+  assert.equal(parsedList.workspaceRevision, 0);
+  const appEntry = parsedList.entries.find((e) => e.path === "src/app.js");
+  const docEntry = parsedList.entries.find((e) => e.path === "docs/guide.md");
+  assert.deepEqual(appEntry, { path: "src/app.js", read: true, edit: true, bytes: Buffer.byteLength("line1\nline2\nline3\nline4\n") });
+  assert.deepEqual(docEntry, { path: "docs/guide.md", read: true, edit: false, bytes: Buffer.byteLength("# Read-only\nDetails\n") });
+
+  // task_read and task_read_many expose workspaceRevision, fileSha256, and path/paths details.
+  const readRes = await tools.get("task_read").execute("r1", { path: "src/app.js", start: 2, end: 3 });
+  assert.equal(readRes.details.path, "src/app.js");
+  assert.equal(readRes.details.workspaceRevision, 0);
+  assert.match(readRes.details.fileSha256, /^[0-9a-f]{16}$/);
+  const batchRes = await tools.get("task_read_many").execute("rm1", { requests: [{ path: "docs/guide.md" }] });
+  assert.deepEqual(batchRes.details.paths, ["docs/guide.md"]);
+  const batchItems = JSON.parse(batchRes.content[0].text);
+  assert.match(batchItems[0].fileSha256, /^[0-9a-f]{16}$/);
+
+  // Line-range replacement succeeds with matching revision + sha256.
+  const sha0 = readRes.details.fileSha256;
+  const lineOk = await tools.get("task_patch").execute("p-line-ok", {
+    changes: [{
+      path: "src/app.js", startLine: 2, endLine: 3, newText: "updated2\nupdated3",
+      expectedRevision: 0, expectedSha256: sha0,
+    }],
+  });
+  assert.equal(lineOk.isError, undefined);
+  assert.equal(lineOk.details.outcome.workspaceRevision, 1);
+  assert.equal(readFileSync(join(root, "src/app.js"), "utf8"), "line1\nupdated2\nupdated3\nline4\n");
+
+  // Stale revision, stale sha256, missing guard, invalid range, and line+oldText overlap reject atomically with actionable errors.
+  const rejections = [
+    [{ path: "src/app.js", startLine: 2, endLine: 2, newText: "x", expectedRevision: 0 }],
+    [{ path: "src/app.js", startLine: 2, endLine: 2, newText: "x", expectedSha256: sha0 }],
+    [{ path: "src/app.js", startLine: 2, endLine: 2, newText: "x" }],
+    [{ path: "src/app.js", startLine: 3, endLine: 2, newText: "x", expectedRevision: 1 }],
+    [
+      { path: "src/app.js", startLine: 2, endLine: 3, newText: "x", expectedRevision: 1 },
+      { path: "src/app.js", oldText: "updated3", newText: "y" },
+    ],
+  ];
+  for (const [idx, changes] of rejections.entries()) {
+    const res = await tools.get("task_patch").execute(`p-rej-${idx}`, { changes });
+    assert.equal(res.isError, true);
+    assert.equal(res.details.outcome.category, "validation_error");
+    assert.match(res.content[0].text, /sha256=|expectedRevision|range|stale/i);
+    assert.equal(readFileSync(join(root, "src/app.js"), "utf8"), "line1\nupdated2\nupdated3\nline4\n");
+  }
+
+  // Unauthorized edit on read-only docs/guide.md is rejected by policy even with line range.
+  const deniedDoc = await tools.get("task_patch").execute("p-ro", {
+    changes: [{ path: "docs/guide.md", startLine: 1, endLine: 1, newText: "no", expectedRevision: 1 }],
+  });
+  assert.equal(deniedDoc.isError, true);
+  assert.equal(deniedDoc.details.outcome.category, "policy_rejected");
+});
+
+test("task_patch rejects combined editing methods atomically with actionable guidance and preserves security", async (t) => {
+  const { root } = setup(t);
+  mkdirSync(join(root, "src"));
+  mkdirSync(join(root, "docs"));
+  const initialApp = "alpha\nbeta\ngamma\ndelta\n";
+  writeFileSync(join(root, "src/app.js"), initialApp);
+  writeFileSync(join(root, "src/other.js"), "one\ntwo\n");
+  writeFileSync(join(root, "docs/guide.md"), "# Read-only\n");
+  const task = new CodingTask(root, {
+    read: [], edit: [],
+    repository: { readRoots: ["src", "docs"], editRoots: ["src"] },
+    tests: { check: "src/app.js" }, deadlineMs: 6000, maxTurns: 10,
+  });
+  t.after(() => task.close());
+
+  const tools = new Map();
+  installCodingTools({ registerTool: (tool) => tools.set(tool.name, tool) }, () => task);
+  const patchTool = tools.get("task_patch");
+  assert.match(patchTool.description, /mutually exclusive/i);
+  assert.match(patchTool.promptSnippet, /never combine/i);
+  assert.ok(patchTool.promptGuidelines.some((line) => /Never combine oldText/i.test(line)));
+
+  const readRes = await tools.get("task_read").execute("r1", { path: "src/app.js" });
+  const sha0 = readRes.details.fileSha256;
+
+  // Combining oldText with startLine/endLine (with or without revision guard) or create+oldText rejects atomically.
+  const combinedCases = [
+    [
+      { path: "src/other.js", oldText: "one", newText: "ONE" },
+      { path: "src/app.js", oldText: "beta", newText: "BETA", startLine: 2, endLine: 2 },
+    ],
+    [{ path: "src/app.js", oldText: "beta", newText: "BETA", startLine: 2, endLine: 2, expectedRevision: 0 }],
+    [{ path: "src/app.js", oldText: "beta", newText: "BETA", expectedSha256: sha0 }],
+    [{ path: "src/new.js", create: "hello", oldText: "x", startLine: 1, endLine: 1 }],
+  ];
+  for (const [idx, changes] of combinedCases.entries()) {
+    const res = await patchTool.execute(`p-comb-${idx}`, { changes });
+    assert.equal(res.isError, true);
+    assert.equal(res.details.outcome.category, "validation_error");
+    assert.match(res.content[0].text, /mutually exclusive/i);
+    assert.doesNotMatch(res.content[0].text, /invalid line range/i);
+    assert.equal(task.currentWorkspaceRevision(), 0);
+    assert.equal(readFileSync(join(root, "src/app.js"), "utf8"), initialApp);
+    assert.equal(readFileSync(join(root, "src/other.js"), "utf8"), "one\ntwo\n");
+  }
+
+  // Unauthorized edit on read-only path still fails closed as policy_rejected before edit-mode validation.
+  const deniedCombined = await patchTool.execute("p-comb-ro", {
+    changes: [{ path: "docs/guide.md", oldText: "# Read-only", newText: "no", startLine: 1, endLine: 1 }],
+  });
+  assert.equal(deniedCombined.isError, true);
+  assert.equal(deniedCombined.details.outcome.category, "policy_rejected");
+});

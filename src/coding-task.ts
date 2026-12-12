@@ -66,7 +66,14 @@ export class CodingToolError extends Error {
 
 type NamedTest = { runner: "node" | "python" | "pytest"; path: string; include?: string[]; pythonPath?: string[] };
 type PythonRuntime = { executable: string; stdlib: string; packages?: string; libraries: string[] };
-type Change = { path: string; create: string } | { path: string; oldText: string; newText: string };
+type Change =
+  | { path: string; create: string }
+  | { path: string; oldText: string; newText: string }
+  | { path: string; startLine: number; endLine: number; newText: string; expectedRevision?: number; expectedSha256?: string };
+
+function fileDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
 type Manifest = {
   verifiedScope?: "ordinary";
   read: string[];
@@ -443,6 +450,17 @@ export class CodingTask {
     });
   }
 
+  readWithMeta(path: string, start?: number, end?: number) {
+    return this.observed(() => {
+      const full = this.text(path);
+      const sliced = this.sliceTextLines(full, start, end);
+      return {
+        paths: [path],
+        value: { ...sliced, workspaceRevision: this.workspaceRevision, fileSha256: fileDigest(full) },
+      };
+    });
+  }
+
   readMany(requests: readonly ReadRequest[]) {
     return this.observed(() => {
       if (!Array.isArray(requests) || !requests.length || requests.length > maxBatchReads) {
@@ -467,7 +485,8 @@ export class CodingTask {
       }
       let totalBytes = 0;
       const results = requests.map((req) => {
-        const sliced = this.sliceTextLines(this.text(req.path), req.start, req.end);
+        const full = this.text(req.path);
+        const sliced = this.sliceTextLines(full, req.start, req.end);
         totalBytes += Buffer.byteLength(sliced.text);
         if (totalBytes > maxBatchReadBytes) {
           throw new CodingToolError(
@@ -476,7 +495,12 @@ export class CodingTask {
             checkedPaths,
           );
         }
-        return { path: req.path, ...sliced };
+        return {
+          path: req.path,
+          ...sliced,
+          workspaceRevision: this.workspaceRevision,
+          fileSha256: fileDigest(full),
+        };
       });
       return { paths: checkedPaths, value: results };
     }, "task_read_many");
@@ -538,6 +562,26 @@ export class CodingTask {
       const files: string[] = [];
       const paths = this.walk(path === undefined ? undefined : [path], (file) => files.push(file));
       return { paths, value: { files: files.sort().slice(0, maxResults), truncated: files.length > maxResults } };
+    });
+  }
+
+  listDetailed(path?: string) {
+    return this.observed(() => {
+      const entries: { path: string; read: true; edit: boolean; bytes: number }[] = [];
+      const paths = this.walk(path === undefined ? undefined : [path], (file, size) => {
+        entries.push({ path: file, read: true, edit: this.permitted(file, "edit"), bytes: size });
+      });
+      entries.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+      const sliced = entries.slice(0, maxResults);
+      return {
+        paths,
+        value: {
+          files: sliced.map((entry) => entry.path),
+          entries: sliced,
+          truncated: entries.length > maxResults,
+          workspaceRevision: this.workspaceRevision,
+        },
+      };
     });
   }
 
@@ -614,26 +658,91 @@ export class CodingTask {
             throw validationError("Coding task file access denied: cannot combine file creation with multiple edits for the same path.");
           }
           const [creation] = fileChanges;
-          if (!creation || !("create" in creation) || typeof creation.create !== "string"
-            || "oldText" in creation || "newText" in creation) {
+          if (!creation || !("create" in creation)) throw validationError(denied);
+          if ("oldText" in creation || "newText" in creation || "startLine" in creation || "endLine" in creation
+            || "expectedRevision" in creation || "expectedSha256" in creation) {
+            throw validationError(
+              `Coding task file access denied: editing methods for ${path} are mutually exclusive — file creation must provide only { path, create }, without oldText, newText, startLine, endLine, or revision guards.`,
+            );
+          }
+          if (typeof creation.create !== "string") {
             throw validationError(denied);
           }
           return { path, text: creation.create, createOnly: true };
         }
         const original = this.text(path);
+        const currentSha = fileDigest(original);
+        const lines = original.split("\n");
+        const lineStarts: number[] = [];
+        let charOffset = 0;
+        for (const line of lines) {
+          lineStarts.push(charOffset);
+          charOffset += line.length + 1;
+        }
+        const lineOf = (charIndex: number) => original.slice(0, charIndex).split("\n").length;
         const spans = fileChanges.map((change) => {
-          if ("create" in change || typeof change.oldText !== "string" || !change.oldText || typeof change.newText !== "string") {
-            throw validationError(denied);
+          if ("create" in change) throw validationError(denied);
+          const hasOldText = "oldText" in change && change.oldText !== undefined;
+          const hasLineBounds = ("startLine" in change && change.startLine !== undefined)
+            || ("endLine" in change && change.endLine !== undefined);
+          const hasRevisionGuards = ("expectedRevision" in change && change.expectedRevision !== undefined)
+            || ("expectedSha256" in change && change.expectedSha256 !== undefined);
+          if (hasOldText && (hasLineBounds || hasRevisionGuards)) {
+            throw validationError(
+              `Coding task file access denied: editing methods for ${path} are mutually exclusive — use either { path, oldText, newText } OR { path, startLine, endLine, newText, expectedRevision/expectedSha256 }; never combine oldText with startLine, endLine, expectedRevision, or expectedSha256 (currentRevision=${this.workspaceRevision}, sha256=${currentSha}).`,
+            );
+          }
+          if ("startLine" in change || "endLine" in change) {
+            if ("oldText" in change || typeof change.newText !== "string"
+              || !Number.isSafeInteger(change.startLine) || !Number.isSafeInteger(change.endLine)
+              || change.startLine < 1 || change.endLine < change.startLine || change.endLine > lines.length) {
+              throw validationError(
+                `Coding task file access denied: invalid line range ${String((change as { startLine?: unknown }).startLine)}..${String((change as { endLine?: unknown }).endLine)} for ${path} (${lines.length} lines, sha256=${currentSha}).`,
+              );
+            }
+            const hasRev = change.expectedRevision !== undefined;
+            const hasSha = change.expectedSha256 !== undefined;
+            if (!hasRev && !hasSha) {
+              throw validationError(
+                `Coding task file access denied: line-range edit on ${path} requires expectedRevision or expectedSha256 (currentRevision=${this.workspaceRevision}, sha256=${currentSha}).`,
+              );
+            }
+            if (hasRev && (!Number.isSafeInteger(change.expectedRevision) || change.expectedRevision !== this.workspaceRevision)) {
+              throw validationError(
+                `Coding task file access denied: stale revision for ${path} (expected ${String(change.expectedRevision)}, current ${this.workspaceRevision}, sha256=${currentSha}); re-read before patching.`,
+              );
+            }
+            if (hasSha && (typeof change.expectedSha256 !== "string" || change.expectedSha256.toLowerCase() !== currentSha)) {
+              throw validationError(
+                `Coding task file access denied: stale file fingerprint for ${path} (expected ${String(change.expectedSha256)}, current ${currentSha}); re-read before patching.`,
+              );
+            }
+            const start = lineStarts[change.startLine - 1]!;
+            const end = lineStarts[change.endLine - 1]! + lines[change.endLine - 1]!.length;
+            return { start, end, newText: change.newText };
+          }
+          if (typeof change.oldText !== "string" || !change.oldText || typeof change.newText !== "string") {
+            throw validationError(`Coding task file access denied: invalid edit entry for ${path}.`);
           }
           const start = original.indexOf(change.oldText);
-          if (start < 0 || original.indexOf(change.oldText, start + 1) !== -1) {
-            throw validationError("Coding task file access denied: oldText must match a single unique span in the target file.");
+          if (start < 0) {
+            throw validationError(
+              `Coding task file access denied: oldText not found in ${path} (${lines.length} lines, sha256=${currentSha}). Re-read lines with task_read or supply startLine/endLine.`,
+            );
+          }
+          const second = original.indexOf(change.oldText, start + 1);
+          if (second !== -1) {
+            throw validationError(
+              `Coding task file access denied: oldText matched multiple spans in ${path} (lines ${lineOf(start)}, ${lineOf(second)}, sha256=${currentSha}); supply a unique snippet or startLine/endLine.`,
+            );
           }
           return { start, end: start + change.oldText.length, newText: change.newText };
         }).sort((left, right) => left.start - right.start || left.end - right.end);
         for (let index = 1; index < spans.length; index++) {
           if (spans[index - 1]!.end > spans[index]!.start) {
-            throw validationError("Coding task file access denied: multiple edits to the same file must not overlap.");
+            throw validationError(
+              `Coding task file access denied: overlapping edits on ${path} (${lines.length} lines, sha256=${currentSha}); combine adjacent changes into one hunk.`,
+            );
           }
         }
         let cursor = 0;
@@ -966,7 +1075,13 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
   pi.registerTool({
     name: "task_read", label: "Read task file", description: "Read an allowlisted UTF-8 file or inclusive one-based line range.",
     parameters: Type.Object({ path: Type.String(), start: Type.Optional(Type.Integer()), end: Type.Optional(Type.Integer()) }),
-    async execute(_id, { path, start, end }) { return result(getTask().read(path, start, end)); },
+    async execute(_id, { path, start, end }) {
+      const read = getTask().readWithMeta(path, start, end);
+      return {
+        content: [{ type: "text" as const, text: read.text }],
+        details: { path, workspaceRevision: read.workspaceRevision, fileSha256: read.fileSha256 },
+      };
+    },
   });
   pi.registerTool({
     name: "task_read_many",
@@ -980,7 +1095,22 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
       }), { minItems: 1, maxItems: maxBatchReads }),
     }),
     async execute(_id, { requests }) {
-      return runOutcomeTool(() => JSON.stringify(getTask().readMany(requests)));
+      try {
+        const items = getTask().readMany(requests);
+        return {
+          content: [{ type: "text" as const, text: JSON.stringify(items) }],
+          details: { paths: items.map((item) => item.path) },
+        };
+      } catch (error) {
+        if (error instanceof CodingToolError) {
+          return {
+            content: [{ type: "text" as const, text: error.message }],
+            details: { outcome: error.outcome },
+            isError: true,
+          };
+        }
+        throw error;
+      }
     },
   });
   pi.registerTool({
@@ -1009,9 +1139,9 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
     },
   });
   pi.registerTool({
-    name: "task_list", label: "List task files", description: "List bounded readable workspace files under an optional path.",
+    name: "task_list", label: "List task files", description: "List bounded readable workspace files with read/edit permissions and byte sizes under an optional path.",
     parameters: Type.Object({ path: Type.Optional(Type.String()) }),
-    async execute(_id, { path }) { return result(JSON.stringify(getTask().list(path))); },
+    async execute(_id, { path }) { return result(JSON.stringify(getTask().listDetailed(path))); },
   });
   pi.registerTool({
     name: "task_search", label: "Search task files", description: "Find literal, case-sensitive text with path and line numbers.",
@@ -1019,11 +1149,37 @@ export function installCodingTools(pi: ExtensionAPI, getTask: () => CodingTask) 
     async execute(_id, { query, path }) { return result(JSON.stringify(getTask().search(query, path))); },
   });
   pi.registerTool({
-    name: "task_patch", label: "Patch task files", description: "Create files or apply non-overlapping unique exact replacements across one or more files in one atomic call.",
+    name: "task_patch",
+    label: "Patch task files",
+    description: "Create files or apply non-overlapping atomic edits across one or more allowlisted files. Use strictly ONE mutually exclusive method per change entry: { path, create } OR exact replacement { path, oldText, newText } OR guarded line range { path, startLine, endLine, newText, expectedRevision/expectedSha256 }. Never combine oldText with startLine/endLine or revision guards.",
+    promptSnippet: "Create files or apply atomic edits (choose EITHER exact oldText OR startLine/endLine per change entry; never combine them)",
+    promptGuidelines: [
+      "Each task_patch change entry must use strictly one mutually exclusive mode: create, exact oldText/newText replacement, OR guarded startLine/endLine replacement.",
+      "Never combine oldText with startLine, endLine, expectedRevision, or expectedSha256 in the same change entry.",
+      "When using startLine/endLine, supply expectedRevision or expectedSha256 from task_read; when using oldText, omit line numbers and revision guards.",
+    ],
     parameters: Type.Object({ changes: Type.Array(Type.Union([
-      Type.Object({ path: Type.String(), create: Type.String() }),
-      Type.Object({ path: Type.String(), oldText: Type.String(), newText: Type.String() }),
-    ]), { minItems: 1, maxItems: 32 }) }),
+      Type.Object({ path: Type.String(), create: Type.String() }, {
+        description: "Create a new file only (do not include oldText, newText, startLine, endLine, expectedRevision, or expectedSha256).",
+      }),
+      Type.Object({ path: Type.String(), oldText: Type.String(), newText: Type.String() }, {
+        description: "Exact text replacement only (do not include startLine, endLine, expectedRevision, expectedSha256, or create).",
+      }),
+      Type.Object({
+        path: Type.String(),
+        startLine: Type.Integer({ minimum: 1 }),
+        endLine: Type.Integer({ minimum: 1 }),
+        newText: Type.String(),
+        expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
+        expectedSha256: Type.Optional(Type.String()),
+      }, {
+        description: "Guarded line-range replacement only (requires expectedRevision or expectedSha256; do not include oldText or create).",
+      }),
+    ]), {
+      minItems: 1,
+      maxItems: 32,
+      description: "Non-overlapping atomic change entries; each entry uses one mutually exclusive mode.",
+    }) }),
     executionMode: "sequential",
     async execute(_id, { changes }) {
       try {
