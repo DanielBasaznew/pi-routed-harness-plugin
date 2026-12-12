@@ -540,3 +540,51 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
         adapter_cls._upload_readable_file = AsyncMock()
         with self.assertRaisesRegex(ValueError, "allowlist"):
             await adapter_cls.run("Synthetic benchmark repair", environment, Mock())
+
+
+class PracticeConfiguration(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+
+    def test_practice_policy_and_settings_agree(self):
+        import benchmark_config as config
+        policy = config.read_policy(self.root / "benchmark-practice-policy.json")
+        chosen = config.settings_for_policy(policy, self.root / "harbor_smoke/settings.json", self.root / "benchmark-practice-settings.json")
+        self.assertEqual(chosen.name, "benchmark-practice-settings.json")
+        frozen = config.read_policy(self.root / "benchmark-tuning-policy.json")
+        self.assertEqual(config.settings_for_policy(frozen, self.root / "harbor_smoke/settings.json", self.root / "benchmark-practice-settings.json").name, "settings.json")
+
+    def test_mismatched_or_unsafe_settings_are_rejected(self):
+        import json, tempfile
+        import benchmark_config as config
+        policy = config.read_policy(self.root / "benchmark-practice-policy.json")
+        for bad in ({"transport": "sse", "retry": {"enabled": True, "maxRetries": 5, "provider": {"maxRetries": 0}}},
+                    {"transport": "sse", "retry": {"enabled": True, "maxRetries": 2, "provider": {"maxRetries": 1}}},
+                    {"transport": "websocket", "retry": {"enabled": True, "maxRetries": 2, "provider": {"maxRetries": 0}}}):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "s.json"
+                path.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    config.settings_for_policy(policy, self.root / "harbor_smoke/settings.json", path)
+
+    def test_invalid_practice_sections_are_rejected(self):
+        import json, tempfile
+        import benchmark_config as config
+        base = json.loads((self.root / "benchmark-practice-policy.json").read_text())
+        for patch in ({"retry": {"maxAttempts": 9, "maxWaitMs": 1000}},
+                      {"rateLimits": [{"provider": "anthropic", "requestsPerMinute": 5}]},
+                      {"rateLimits": [{"provider": "google"}]},
+                      {"reservation": {"inputSafetyMultiplier": 0.5, "maxOutputTokens": 1024}},
+                      {"reservation": {"inputSafetyMultiplier": 1.5, "maxOutputTokens": 10}}):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "p.json"
+                path.write_text(json.dumps({**base, **patch}))
+                with self.assertRaises(ValueError):
+                    config.read_policy(path)
+
+    def test_smoke_policy_is_valid_and_strictly_tighter(self):
+        import benchmark_config as config
+        smoke = config.read_policy(self.root / "benchmark-practice-smoke-policy.json")
+        practice = config.read_policy(self.root / "benchmark-practice-policy.json")
+        self.assertLess(smoke["referenceCostCeilingUsd"], practice["referenceCostCeilingUsd"])
+        self.assertEqual(smoke["retry"], practice["retry"])
+        self.assertEqual(smoke["rateLimits"], practice["rateLimits"])

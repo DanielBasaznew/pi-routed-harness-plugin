@@ -27,6 +27,17 @@ class CredentialsTest(unittest.TestCase):
         self.assertEqual(set(selected), {"google", "openai-codex"})
         self.assertEqual(set(selected["google"]), {"key", "type"})
 
+    def test_token_must_outlive_the_configured_task_window(self):
+        # Synthetic document: expires one hour from now. The refresh host is not allowlisted, so a token that
+        # would expire mid-task must be refused up front rather than failing inside the sandbox.
+        self.write_auth()
+        auth_document(self.path)
+        with patch.dict(os.environ, {"ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS": str(2 * 3_600_000)}):
+            with self.assertRaises(ValueError):
+                auth_document(self.path)
+        with patch.dict(os.environ, {"ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS": "garbage"}):
+            auth_document(self.path)
+
     def test_insecure_source_and_nonliteral_keys_are_rejected_without_values(self):
         self.write_auth()
         symlink = self.path.with_name("link.json")

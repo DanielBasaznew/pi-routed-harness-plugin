@@ -54,6 +54,54 @@ def validate_overlay(environment):
         raise ValueError("Benchmark tasks must use a single Docker image without a task-authored Compose file.")
 
 
+def _positive_int(value, low=1, high=None):
+    return type(value) is int and value >= low and (high is None or value <= high)
+
+
+def validate_practice_fields(policy):
+    """Optional pacing, retry and reservation sections. Frozen policies omit them and keep the frozen behavior."""
+    limits = policy.get("rateLimits")
+    if limits is not None:
+        providers = [entry.get("provider") for entry in limits] if isinstance(limits, list) and all(isinstance(e, dict) for e in limits) else None
+        if (providers is None or len(set(providers)) != len(providers)
+                or not set(providers) <= {"openai-codex", "google"}
+                or any(not any(_positive_int(entry.get(k)) for k in ("requestsPerMinute", "tokensPerMinute"))
+                       or any(k in entry and not _positive_int(entry[k]) for k in ("requestsPerMinute", "tokensPerMinute"))
+                       for entry in limits)):
+            raise ValueError("rateLimits must name each fixed provider once with positive RPM or TPM integers.")
+    retry = policy.get("retry")
+    if retry is not None:
+        if (not isinstance(retry, dict) or not _positive_int(retry.get("maxAttempts"), 0, 5)
+                or not _positive_int(retry.get("maxWaitMs"), 0, 300_000)
+                or ("baseBackoffMs" in retry and not _positive_int(retry["baseBackoffMs"], 100, 60_000))):
+            raise ValueError("retry requires maxAttempts 0-5 and maxWaitMs 0-300000.")
+    reservation = policy.get("reservation")
+    if reservation is not None:
+        multiplier = reservation.get("inputSafetyMultiplier") if isinstance(reservation, dict) else None
+        cap = reservation.get("maxOutputTokens") if isinstance(reservation, dict) else None
+        if (type(multiplier) not in (int, float) or not math.isfinite(multiplier) or not 1 <= multiplier <= 4
+                or (cap is not None and not _positive_int(cap, 256))):
+            raise ValueError("reservation requires inputSafetyMultiplier 1-4 and maxOutputTokens null or >= 256.")
+
+
+def settings_for_policy(policy, frozen_path, practice_path):
+    """Pick the Pi settings file that matches the policy's retry section and verify they agree.
+
+    Without a retry section (every frozen policy) the frozen no-retry settings are used. With one, Pi's
+    agent-level retries must equal the policy bound exactly and provider-level retries must stay zero.
+    """
+    retry = policy.get("retry")
+    if not retry or retry.get("maxAttempts", 0) == 0:
+        return frozen_path
+    settings = json.loads(practice_path.read_text())
+    agent = settings.get("retry") or {}
+    if (settings.get("transport") != "sse" or agent.get("enabled") is not True
+            or agent.get("maxRetries") != retry["maxAttempts"]
+            or (agent.get("provider") or {}).get("maxRetries") != 0):
+        raise ValueError("Practice settings must use SSE, agent retries equal to policy retry.maxAttempts, and zero provider retries.")
+    return practice_path
+
+
 def read_policy(path):
     policy = json.loads(path.read_text())
     expected = {("openai-codex", "gpt-6.2-sol", "frontier"),
@@ -84,6 +132,7 @@ def read_policy(path):
                 cards == {f"{provider}/{model}" for provider, model, _ in expected}
                 and all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in bounds)
                 and policy.get("taskCostCeilingUsd") is None and policy.get("latencyBaselines")):
+            validate_practice_fields(policy)
             return policy
     except (KeyError, TypeError):
         pass

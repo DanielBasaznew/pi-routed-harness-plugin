@@ -9,6 +9,39 @@ from pathlib import Path
 PINNED = {"A": ("openai-codex/gpt-6.2-sol", "medium"), "B": ("google/gemini-3.5-flash-lite", "low")}
 
 
+INFRASTRUCTURE_STATUSES = frozenset({"rate_limited", "provider_unavailable"})
+SCORED_OUTCOMES = frozenset({"passed", "failed"})
+
+
+def classify_outcome(receipt, error, reward):
+    """A provider rate limit or outage says nothing about the router or model, so it is its own outcome.
+
+    A verified pass always wins: if the verifier scored 1 the task passed whatever the receipt says.
+    """
+    if reward == 1:
+        return "passed"
+    status = (receipt or {}).get("status")
+    if status in INFRASTRUCTURE_STATUSES:
+        return "infrastructure_" + status
+    if error:
+        return "error"
+    return "failed" if reward == 0 else "unverified"
+
+
+def summarize_counts(rows):
+    """Explicit denominators. Infrastructure outcomes stay visible and are never folded into pass or fail."""
+    counts = {}
+    for row in rows:
+        counts[row["outcome"]] = counts.get(row["outcome"], 0) + 1
+    scored = sum(counts.get(name, 0) for name in SCORED_OUTCOMES)
+    infrastructure = sum(n for name, n in counts.items() if name.startswith("infrastructure_"))
+    return {"byOutcome": counts, "tasks": len(rows), "scored": scored, "passed": counts.get("passed", 0),
+            "infrastructure": infrastructure,
+            "unscored": len(rows) - scored,
+            "passRateScored": round(counts.get("passed", 0) / scored, 6) if scored else None,
+            "passRateAllTasks": round(counts.get("passed", 0) / len(rows), 6) if rows else None,
+            "note": "Infrastructure, error, unverified and missing tasks are excluded from passRateScored but remain in tasks and passRateAllTasks."}
+
 def _sum_predicted_loss(dispatches):
     lost_tokens = [int(d["predictedLostReadTokens"]) for d in dispatches if isinstance(d["predictedLostReadTokens"], (int, float))]
     loss_usd = [float(d["predictedCacheLossUsd"]) for d in dispatches if isinstance(d["predictedCacheLossUsd"], (int, float))]
@@ -108,7 +141,7 @@ def summarize_trial(result_path, mode):
     total_prompt = (tokens["input"] + tokens["cacheRead"] + tokens["cacheWrite"]) if tokens else 0
     return {
         "taskId": native["task_name"], "mode": mode, "reward": reward,
-        "outcome": "error" if error else "passed" if reward == 1 else "failed" if reward == 0 else "unverified",
+        "outcome": classify_outcome(receipt, error, reward),
         "tokens": {"uncachedInput": tokens["input"], "cachedInput": tokens["cacheRead"],
                    "output": tokens["output"], "cacheWrites": tokens["cacheWrite"]} if tokens else None,
         "referenceUsd": (receipt.get("referenceBudget") or {}).get("estimatedUsd") if receipt else None,
@@ -153,6 +186,7 @@ def write_summary(jobs: Path, task_ids, mode):
         rows[task_id] = row
     summary = {"mode": mode, "tasks": [rows.get(task_id, {"taskId": task_id, "mode": mode,
                "outcome": "missing", "accountingComplete": False}) for task_id in task_ids]}
+    summary["counts"] = summarize_counts(summary["tasks"])
     plan_path = jobs / "benchmark-plan.json"
     if plan_path.is_file():
         summary["provenance"] = json.loads(plan_path.read_text())

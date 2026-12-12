@@ -3,6 +3,7 @@ import type { Recommendation, RoutingContext, Tier } from "./engines.ts";
 import { parseRateCard, type BudgetSnapshot, type LatencyEstimate, type RateCard, type compareCalls } from "./cost.ts";
 import type { ProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath, type ScopeTracker } from "./scope.ts";
+import { validRateLimit, type PacingAssessment, type RateLimitConfig, type RetryConfig } from "./pacing.ts";
 
 const levels: readonly ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const tierRank: Record<Tier, number> = { economy: 0, frontier: 1 };
@@ -23,6 +24,14 @@ export interface ClassifierPolicyConfig {
   rateCard?: RateCard;
 }
 
+/** How much budget one call must reserve. Defaults reproduce the full-context-window bound. */
+export interface ReservationConfig {
+  /** Multiplier on the projected prompt size, covering projection error. Capped by the context window. */
+  inputSafetyMultiplier: number;
+  /** When set, the router enforces this output cap on outgoing requests and reserves only this much output. */
+  maxOutputTokens: number | null;
+}
+
 export interface PolicyConfig {
   version: string;
   models: PolicyModel[];
@@ -35,6 +44,9 @@ export interface PolicyConfig {
   rateCards: RateCard[];
   latencyBaselines: (ModelRef & { thinkingLevel: ModelThinkingLevel; estimatedMs: number; samples: number })[];
   classifier?: ClassifierPolicyConfig;
+  rateLimits?: RateLimitConfig[];
+  retry?: RetryConfig;
+  reservation?: ReservationConfig;
 }
 
 export interface PreDispatchEvidence {
@@ -42,6 +54,7 @@ export interface PreDispatchEvidence {
   budget: BudgetSnapshot;
   latency: LatencyEstimate | null;
   compatibility?: ProviderHistoryCompatibility;
+  pacing?: PacingAssessment;
 }
 
 type ModelRef = Pick<PolicyModel, "provider" | "id">;
@@ -201,6 +214,34 @@ export function parsePolicy(value: unknown): PolicyConfigState {
       ...(classifierRateCard ? { rateCard: classifierRateCard } : {}),
     };
   }
+  let rateLimits: RateLimitConfig[] | undefined;
+  if (value.rateLimits !== undefined) {
+    if (!Array.isArray(value.rateLimits) || !value.rateLimits.every(validRateLimit)
+      || new Set(value.rateLimits.map((limit: RateLimitConfig) => limit.provider)).size !== value.rateLimits.length) {
+      return { error: "policy_invalid" };
+    }
+    rateLimits = value.rateLimits.map((limit: RateLimitConfig) => ({ ...limit }));
+  }
+  let retry: RetryConfig | undefined;
+  if (value.retry !== undefined) {
+    const raw = value.retry;
+    if (!record(raw) || !Number.isSafeInteger(raw.maxAttempts) || (raw.maxAttempts as number) < 0 || (raw.maxAttempts as number) > 5
+      || !Number.isSafeInteger(raw.maxWaitMs) || (raw.maxWaitMs as number) < 0 || (raw.maxWaitMs as number) > 300_000
+      || (raw.baseBackoffMs !== undefined && (!Number.isSafeInteger(raw.baseBackoffMs) || (raw.baseBackoffMs as number) < 100
+        || (raw.baseBackoffMs as number) > 60_000))) return { error: "policy_invalid" };
+    retry = { maxAttempts: raw.maxAttempts as number, maxWaitMs: raw.maxWaitMs as number,
+      baseBackoffMs: (raw.baseBackoffMs as number | undefined) ?? 2000 };
+  }
+  let reservation: ReservationConfig | undefined;
+  if (value.reservation !== undefined) {
+    const raw = value.reservation;
+    if (!record(raw) || typeof raw.inputSafetyMultiplier !== "number" || !Number.isFinite(raw.inputSafetyMultiplier)
+      || raw.inputSafetyMultiplier < 1 || raw.inputSafetyMultiplier > 4
+      || (raw.maxOutputTokens !== null && (!Number.isSafeInteger(raw.maxOutputTokens) || (raw.maxOutputTokens as number) < 256))) {
+      return { error: "policy_invalid" };
+    }
+    reservation = { inputSafetyMultiplier: raw.inputSafetyMultiplier, maxOutputTokens: raw.maxOutputTokens as number | null };
+  }
   return {
     config: {
       version: value.version,
@@ -218,6 +259,9 @@ export function parsePolicy(value: unknown): PolicyConfigState {
       rateCards,
       latencyBaselines,
       ...(classifier ? { classifier } : {}),
+      ...(rateLimits ? { rateLimits } : {}),
+      ...(retry ? { retry } : {}),
+      ...(reservation ? { reservation } : {}),
     },
   };
 }
@@ -276,6 +320,12 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     || postEditFailure > 0
     || repeatedNoProgress > 0
     || regressions > 0;
+  // Repeated edits to one file since the last passing run are a quality signal, not a cost decision.
+  const repeatedEdits = !pin && (tools.repeatedFileEdits ?? 0) >= 3;
+  if (repeatedEdits) {
+    rules.push("repeated_edit_escalation");
+    minimumTier = "frontier";
+  }
   if (envFailures > 0) rules.push("environment_failure_observed");
   if (preEditRepro > 0 && !escalationFailure) rules.push("pre_edit_reproduction_deferred");
   if (!pin && escalationFailure) {
@@ -357,6 +407,10 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
         || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0) rejectedBy.push("budget_unknown");
       else if (spent + budget.reservedUsd + cost > ceiling) rejectedBy.push("budget_exceeded");
     }
+    const pacing = assessment?.pacing;
+    if (pacing && (pacing.impossible || pacing.waitMs > (config.retry?.maxWaitMs ?? 0))) {
+      rejectedBy.push(pacing.impossible ? "request_exceeds_rate_limit" : "rate_limit_wait_exceeded");
+    }
     if (config.latencyTargetMs !== null) {
       const latency = assessment?.latency?.estimatedMs;
       if (typeof latency !== "number" || !Number.isFinite(latency) || latency < 0) rejectedBy.push("latency_unknown");
@@ -380,7 +434,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     economics?.horizon ? economics.horizon.netSavingsUsd : (economics?.netSavingsUsd ?? null);
   if (chosen.key !== previousKey && previousKey !== null) {
     const switchSavings = horizonOrSingleSavings(chosen.assessment?.economics);
-    if (stay && (switchSavings === null || switchSavings <= 0)) {
+    // Savings gate only discretionary moves to an equal or cheaper tier. Raising the tier for quality is never cancelled by cost.
+    const upgrade = Boolean(previous && tierRank[chosen.choice.model.tier] > tierRank[previous.tier]);
+    if (upgrade) {
+      rules.push(tierRank[minimumTier] > tierRank[previous!.tier] ? "switch_required_by_constraints" : "switch_quality_upgrade");
+    } else if (stay && (switchSavings === null || switchSavings <= 0)) {
       chosen.rejectedBy.push("stay_cheaper_or_equal");
       chosen = stay;
       rules.push("stay_cheaper_or_equal");

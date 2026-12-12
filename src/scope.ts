@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export type Scope = "ordinary" | "sensitive" | "unknown";
 const pathTools = new Set(["read", "write", "edit", "grep", "find", "ls"]);
@@ -16,9 +16,22 @@ function contains(root: string, path: string): boolean {
   return child === prefix || child.startsWith(prefix + "/");
 }
 
+/**
+ * True when the prefix names a directory anywhere on the path: `payments` matches `payments/x`, `src/payments/x` and
+ * `services/api/payments`. Whole segments only, so `author/x` does not match `auth`.
+ */
+export function containsSegments(prefix: string, path: string): boolean {
+  const wanted = prefix.toLowerCase().split("/");
+  const parts = path.toLowerCase().split("/");
+  for (let start = 0; start + wanted.length <= parts.length; start++) {
+    if (wanted.every((segment, offset) => parts[start + offset] === segment)) return true;
+  }
+  return false;
+}
+
 export function classifyScope(paths: readonly string[] | null, prefixes: readonly string[]): Scope {
   if (!paths?.length || !paths.every(validPath)) return "unknown";
-  return paths.some((path) => prefixes.some((prefix) => contains(prefix, path))) ? "sensitive" : "ordinary";
+  return paths.some((path) => prefixes.some((prefix) => containsSegments(prefix, path))) ? "sensitive" : "ordinary";
 }
 
 export function classifyConfinedScope(
@@ -27,8 +40,8 @@ export function classifyConfinedScope(
   directoryRoots: readonly string[] = [],
 ): Scope {
   if (!paths?.length || !paths.every(validPath) || !directoryRoots.every(validPath)) return "unknown";
-  const hasSensitive = paths.some((path) => prefixes.some((prefix) => contains(prefix, path)))
-    || directoryRoots.some((root) => prefixes.some((prefix) => contains(prefix, root) || contains(root, prefix)));
+  const hasSensitive = paths.some((path) => prefixes.some((prefix) => containsSegments(prefix, path)))
+    || directoryRoots.some((root) => prefixes.some((prefix) => containsSegments(prefix, root) || contains(root, prefix)));
   return hasSensitive ? "sensitive" : "ordinary";
 }
 
@@ -42,6 +55,25 @@ export function isProbeRead(tool: string, input: Record<string, unknown>, cwd: s
   } catch {
     return false;
   }
+}
+
+/** Real path of `path`, resolving the nearest existing ancestor when the target does not exist. Null on any other failure. */
+function canonicalPath(path: string): string | null {
+  const missing: string[] = [];
+  let probe = path;
+  for (let depth = 0; depth < 64; depth++) {
+    try {
+      return join(realpathSync(probe), ...missing.reverse());
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return null;
+      const parent = dirname(probe);
+      if (parent === probe) return null;
+      missing.push(basename(probe));
+      probe = parent;
+    }
+  }
+  return null;
 }
 
 export class ScopeTracker {
@@ -66,10 +98,12 @@ export class ScopeTracker {
     const absolute = resolve(cwd, input.path);
     const lexical = relative(cwd, absolute).split(sep).join("/");
     const coversSensitive = (path: string) => this.prefixes.some((prefix) =>
-      contains(prefix, path) || (recursiveTools.has(tool) && contains(path, prefix)));
+      containsSegments(prefix, path) || (recursiveTools.has(tool) && contains(path, prefix)));
     if (validPath(lexical) && coversSensitive(lexical)) this.scope = "sensitive";
     try {
-      const canonical = relative(realpathSync(cwd), realpathSync(absolute)).split(sep).join("/");
+      const real = canonicalPath(absolute);
+      if (real === null) { this.markUnknown(); return; }
+      const canonical = relative(realpathSync(cwd), real).split(sep).join("/");
       if (isAbsolute(canonical) || !validPath(canonical)) {
         this.markUnknown();
       } else if (coversSensitive(canonical)) {

@@ -425,9 +425,11 @@ test("coding task_delegate delegates economical ordinary work, blocks uneconomic
   mkdirSync(join(dir, "src"));
   mkdirSync(join(dir, "payments"));
   writeFileSync(join(dir, "src/notes.md"), "# Architecture\nDetails about interval merging.\n");
+  // Delegation only pays when the parent avoids reading a large file: inline snapshots must be written by the parent.
+  writeFileSync(join(dir, "src/handbook.md"), "# Architecture\n" + "Interval merge rules and edge cases. ".repeat(500));
   writeFileSync(join(dir, "payments/ledger.ts"), "export const secret = 1;\n");
   writeFileSync(manifestPath, JSON.stringify({
-    read: ["src/notes.md"],
+    read: ["src/notes.md", "src/handbook.md"],
     edit: [],
     repository: { readRoots: ["payments"], editRoots: [] },
     tests: {},
@@ -572,7 +574,7 @@ test("coding task_delegate delegates economical ordinary work, blocks uneconomic
     reason: "summarize notes",
     instructions: "Summarize key interval rules from src/notes.md",
     context: "Ordinary docs helper",
-    files: [{ path: "src/notes.md", content: "# Architecture\n".repeat(40) }],
+    files: [], filePaths: ["src/handbook.md"],
     maxOutputTokens: 256,
     timeoutMs: 5000,
   }, undefined, undefined, best.ctx);

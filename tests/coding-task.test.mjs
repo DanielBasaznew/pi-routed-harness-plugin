@@ -115,7 +115,7 @@ test("local Pi coding smoke checks isolation, policy and exported accounting", {
       join(repo, "tests/fixtures/coding-provider.ts"), "Fix the local synthetic answer and run the check.",
     ], {
       cwd: root, encoding: "utf8", timeout: 15000,
-      env: { CODING_FIXTURE_SECRET: "SECRET_SENTINEL" },
+      env: { CODING_FIXTURE_SECRET: "SECRET_SENTINEL", ROUTED_HARNESS_SCOPE_AUDIT: "0" },
     });
     assert.ifError(invocation.error);
     const output = invocation.stdout;
@@ -485,7 +485,7 @@ test("task_test returns compact structured failure summaries and task_test_outpu
     "=== 1 failed, 12 passed in 0.42s ===",
   ].join("\n"));
   assert.deepEqual(py.compact.summary, { failed: 1, passed: 12 });
-  assert.deepEqual(py.compact.failedTests, ["tests/test_core.py::test_edge - assert 1 == 2"]);
+  assert.deepEqual(py.compact.failedTests, ["tests/test_core.py::test_edge"]);
 });
 
 test("CodingTask tracks trusted workspace revisions, fingerprints and all failure phases", async (t) => {
@@ -535,9 +535,9 @@ test("CodingTask tracks trusted workspace revisions, fingerprints and all failur
   assert.equal(repro.details.outcome.workspaceRevision, 0);
   assert.match(repro.details.outcome.failureFingerprint, /^[a-f0-9]{16}$/);
 
-  // 2. Re-running same failing test at same revision without edit -> repeated_no_progress with identical fingerprint.
+  // 2. Re-running the same failing test before any edit is still reproduction (not model failure), with an identical fingerprint.
   const repeat = await runTest("r2", { name: "primary" });
-  assert.equal(repeat.details.outcome.phase, "repeated_no_progress");
+  assert.equal(repeat.details.outcome.phase, "pre_edit_reproduction");
   assert.equal(repeat.details.outcome.workspaceRevision, 0);
   assert.equal(repeat.details.outcome.failureFingerprint, repro.details.outcome.failureFingerprint);
 

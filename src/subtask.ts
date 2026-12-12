@@ -6,6 +6,7 @@ import type { Recommendation, RoutingContext, RoutingEngine, WorkType } from "./
 import { evaluatePolicy, type PolicyDecision, type PolicyInput, type PolicyModel } from "./policy.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyScope, validPath } from "./scope.ts";
+import { classifyFailure, isUnbilledRejection } from "./provider-errors.ts";
 
 const childSystem = "Complete the bounded subtask using only the supplied text and snapshots. Return a concise text result.";
 export const MAX_INLINE_SUBTASK_BYTES = 16_384;
@@ -184,8 +185,9 @@ export function planSubtask(spec: SubtaskSpec, input: {
       const estimate = rate && window && window > 0 && spec.maxOutputTokens <= (child?.physical.maxTokens ?? 0)
         ? estimateCall({ model: key, thinking: level }, prefix, null, rate, performance.now()) : null;
       if (estimate && rate && window) {
-        estimate.modeledColdCostUsd = (window * Math.max(rate.input, rate.cacheRead, rate.cacheWrite)
-          + spec.maxOutputTokens * rate.output) / 1e6;
+        // The same conservative bound the parent uses: the provider's upper prices, not the (possibly lower) card prices.
+        estimate.modeledColdCostUsd = (window * (rate.upperInput ?? Math.max(rate.input, rate.cacheRead, rate.cacheWrite))
+          + spec.maxOutputTokens * (rate.upperOutput ?? rate.output)) / 1e6;
       }
       return {
         economics: compareCalls(null, estimate),
@@ -221,6 +223,8 @@ export function compareDelegationEconomics(input: {
   parentRates: RateCard | undefined;
   resolvedFileRefPaths?: readonly string[];
   alreadyExposedPaths?: ReadonlySet<string>;
+  /** Observed mean output of a child call. The model-chosen cap is a ceiling, not an expectation. */
+  expectedOutputTokens?: number | null;
 }): DelegationComparison {
   const approved = input.policy.approved;
   if (!approved) {
@@ -236,8 +240,9 @@ export function compareDelegationEconomics(input: {
     entry.model === approvedKey && (entry.thinkingLevel === undefined || entry.thinkingLevel === approved.thinkingLevel));
   const childProposedCostUsd = pre?.assessment?.economics.proposed?.cost.totalUsd ?? null;
   if (!input.parentModel || !input.parentRates || childProposedCostUsd === null) {
+    // Without a parent baseline there is no evidence delegation saves anything, so it does not run autonomously.
     return {
-      economical: childProposedCostUsd !== null,
+      economical: false,
       avoidedParentInputTokens: null, avoidedParentInputUsd: null, alreadyExposedFileRefs: 0,
       inlineInputTokens: null, childProposedCostUsd, returnToParentCostUsd: null,
       delegationTotalUsd: childProposedCostUsd, directParentEstimatedUsd: null, netSavingsUsd: null,
@@ -262,11 +267,16 @@ export function compareDelegationEconomics(input: {
   const avoidedParentInputTokens = avoidedBytes > 0 ? Math.ceil(avoidedBytes / 3) : 0;
   const inlineInputTokens = Math.max(avoidedBytes > 0 || alreadyExposedFileRefs > 0 ? 0 : 1, Math.ceil(inlineBytes / 3));
   const directInputTokens = avoidedParentInputTokens + inlineInputTokens;
-  const expectedOutputTokens = input.spec.maxOutputTokens;
+  const expectedOutputTokens = Math.min(input.spec.maxOutputTokens,
+    Math.max(1, Math.ceil(input.expectedOutputTokens ?? input.spec.maxOutputTokens)));
   const avoidedParentInputUsd = (avoidedParentInputTokens * input.parentRates.input) / 1e6;
   const directParentEstimatedUsd = (directInputTokens * input.parentRates.input
     + expectedOutputTokens * input.parentRates.output) / 1e6;
-  const returnToParentCostUsd = (expectedOutputTokens * input.parentRates.input) / 1e6;
+  // Delegating makes the parent write the spec (instructions, context and inline snapshots are parent output)
+  // and then read the child's answer back as input, plus one extra turn that re-reads the parent prefix at cache price.
+  const specWrittenTokens = Math.ceil(inlineBytes / 3);
+  const specWriteCostUsd = (specWrittenTokens * input.parentRates.output) / 1e6;
+  const returnToParentCostUsd = (expectedOutputTokens * input.parentRates.input) / 1e6 + specWriteCostUsd;
   const delegationTotalUsd = childProposedCostUsd + returnToParentCostUsd;
   const netSavingsUsd = directParentEstimatedUsd - delegationTotalUsd;
   if (input.parentModel.tier === "economy" && approved.model.tier === "economy" && directInputTokens < 4096) {
@@ -336,6 +346,8 @@ export async function runBoundedChild(input: {
   let attempted = false;
   let responseCount = 0;
   let ambiguousCharge = false;
+  let lastStatus: number | null = null;
+  let lastHeaders: Record<string, string> | undefined;
   const googleResponseIds = new Set<string>();
   let status = "provider_failure";
   let message: AssistantMessage | null = null;
@@ -353,8 +365,10 @@ export async function runBoundedChild(input: {
       signal: transportSignal, reasoning: approved.thinkingLevel === "off" ? undefined : approved.thinkingLevel,
       maxTokens: spec.maxOutputTokens, toolChoice: "none", deferred: false,
       maxRetries: 0, transport: "sse",
-      onResponse: ({ status }) => {
+      onResponse: ({ status, headers }) => {
         responseCount++;
+        lastStatus = status;
+        lastHeaders = headers;
         if (responseCount > 1 || status < 200 || status >= 300) ambiguousCharge = true;
       },
       onProviderStreamEvent: (data, model) => {
@@ -389,8 +403,14 @@ export async function runBoundedChild(input: {
     && responseCount === 0 && googleResponseIds.size === 1
     && Boolean(message?.responseId && googleResponseIds.has(message.responseId));
   ambiguousCharge ||= (responseCount !== 1 && !googleStreamMatched) || googleResponseIds.size > 1;
-  const reconciliation = budget.reconcileChild(subtaskId, usage, input.rates, attempted,
+  // One HTTP rejection (429/5xx/4xx) with no usage and no stream is not billed: release the reservation at zero cost.
+  const failure = status === "provider_failure" && !usage && responseCount === 1 && googleResponseIds.size === 0
+    ? classifyFailure({ status: lastStatus, headers: lastHeaders, errorMessage: message?.errorMessage, producedOutput: false }) : null;
+  const unbilledRejection = Boolean(failure && isUnbilledRejection(failure, { producedOutput: false }));
+  const rejectedOutcome = unbilledRejection ? budget.settleChildRejected(subtaskId) : null;
+  const reconciliation = rejectedOutcome ? null : budget.reconcileChild(subtaskId, usage, input.rates, attempted,
     ambiguousCharge || transportSignal.aborted || status === "provider_failure");
+  if (failure) status = failure.kind === "rate_limited" ? "rate_limited" : "provider_failure";
   if (status === "completed" && (!reconciliation || reconciliation.costUsd === null)) status = "usage_incomplete";
   else if (status === "completed" && ambiguousCharge) status = "usage_incomplete";
   else if (reconciliation?.costUsd !== null && reconciliation?.costUsd !== undefined && reconciliation.costUsd > upperBoundUsd) {

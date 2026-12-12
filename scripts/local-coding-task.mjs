@@ -43,6 +43,7 @@ try {
     env: {
       HOME: home, PATH: "/usr/bin:/bin",
       ROUTED_HARNESS_MODE: "coding", ROUTED_HARNESS_ENGINE: "weighted",
+      ROUTED_HARNESS_SCOPE_AUDIT: process.env.ROUTED_HARNESS_SCOPE_AUDIT ?? "1",
       ROUTED_HARNESS_TASK_MANIFEST: manifest, ROUTED_HARNESS_POLICY: policy,
       ROUTED_HARNESS_TRACE: join(artifacts, "trace.jsonl"), ROUTED_HARNESS_LEDGER_DIR: join(artifacts, "ledger"),
     },

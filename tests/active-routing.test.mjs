@@ -18,7 +18,7 @@ const usage = { input: 5, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 9
 const auto = { provider: "routed-harness", id: "auto" };
 const request = (text = readmeTask) => ({ reason: "user", thinkingLevel: "high", messages: [{ role: "user", content: text }] });
 
-function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false, repository = false, benchmarkMode, manifest } = {}) {
+function harness(t, engine, { overrides, mode = "active", providerSettings = settings, reference = false, hosted = false, repository = false, benchmarkMode, manifest, scopeAudit = "0" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "active-router-test-"));
   const trace = join(dir, "trace.jsonl");
   const configPath = join(dir, "policy.json");
@@ -27,6 +27,7 @@ function harness(t, engine, { overrides, mode = "active", providerSettings = set
     ROUTED_HARNESS_TRACE: trace, ROUTED_HARNESS_POLICY: configPath, ROUTED_HARNESS_LEDGER_DIR: dir,
     ROUTED_HARNESS_REFERENCE_PROBE: reference ? "1" : "0",
     ROUTED_HARNESS_BENCHMARK_MODE: benchmarkMode,
+    ROUTED_HARNESS_SCOPE_AUDIT: scopeAudit,
     ROUTED_HARNESS_HARBOR: hosted ? "1" : undefined,
     ROUTED_HARNESS_HOSTED_CODING: hosted ? "1" : undefined,
     ROUTED_HARNESS_TASK_MANIFEST: repository || hosted ? join(dir, "manifest.json") : undefined,
@@ -558,8 +559,12 @@ test("cache-aware tuning policy models observed prefix reuse, switch cache loss 
   const events = h.readTrace();
   const calls = events.filter((entry) => entry.type === "call");
   const stayAssessment = calls[2].policy.evidence.preDispatch.find((item) => item.model === "openai-codex/gpt-6.2-sol").assessment;
-  assert.equal(stayAssessment.economics.stay.cacheAssumption, "observed_prefix_reuse");
-  assert.equal(stayAssessment.economics.stay.tokens.cacheRead, 800);
+  // The whole 1000-token prompt of the previous call is the reuse candidate. The first prediction (candidate 0, actual 800)
+  // is not scored, so confidence is 1 until a real prediction misses: 800/1000 on the second call gives (0.8 + 1) / 2.
+  const stay = stayAssessment.economics.stay;
+  assert.equal(stay.cacheCandidateTokens, 1000);
+  assert.equal(stay.cacheAssumption, "observed_prefix_reuse_weighted");
+  assert.equal(stay.tokens.cacheRead, Math.floor(1000 * (0.8 + 1) / 2));
   // Modeled cold upper bound remains governed by contextWindow * upperInput + maxTokens * upperOutput.
   assert.equal(stayAssessment.economics.proposed.modeledColdCostUsd, (4000 * 10 + 400 * 15) / 1e6);
   const blocked = events.filter((entry) => entry.type === "route_blocked").at(-1);
@@ -1070,9 +1075,23 @@ test("Stage 3A runtime: retains warm Gemini medium after post-edit recovery whil
       },
     });
 
+    // A second consecutive zero-hit prediction means the provider is not serving this prefix, so reuse is no longer credited.
+    let previousCall = preRecovery;
+    if (warmCacheTokens === 0) {
+      const extra = h.route({ ...prompt, reason: "continuation", previous: preRecovery, messages: msgsAfterPatchAndPass.slice(0, 3) });
+      h.handlers.get("provider_stream_event")({ provider: "google", model: extra.model.id, data: { responseId: "g-2b" } });
+      h.handlers.get("message_end")({
+        message: {
+          ...extra.model, role: "assistant", model: extra.model.id, thinkingLevel: extra.thinkingLevel,
+          stopReason: "toolUse", durationMs: 35, responseId: "g-2b",
+          usage: { input: 2100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 2150 },
+        },
+      });
+      previousCall = extra;
+    }
     // Verify ordinary scope via task_read before Turn 3 so Stage 3B drops the unknown floor and allows low on recovery.
     await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
-    const postRecovery = h.route({ ...prompt, reason: "continuation", previous: preRecovery, messages: msgsAfterPatchAndPass });
+    const postRecovery = h.route({ ...prompt, reason: "continuation", previous: previousCall, messages: msgsAfterPatchAndPass });
     h.handlers.get("provider_stream_event")({ provider: "google", model: postRecovery.model.id, data: { responseId: "g-3" } });
     h.handlers.get("message_end")({
       message: {
@@ -1224,7 +1243,9 @@ test("Stage 3B runtime: verified ordinary bugfix starts on Gemini low, keeps flo
       assert.equal(calls[0].estimationBasis.budgetAdmission, "conservative_cold_upper_bound");
       assert.ok(calls[1].policy.rules.includes("pre_edit_reproduction_deferred"));
       assert.ok(calls[2].policy.rules.includes("failure_escalation"));
-      assert.deepEqual(receipt.estimationBasis.expectedOutputTokens, ["rate_card_default_output_tokens"]);
+      assert.ok(receipt.estimationBasis.expectedOutputTokens.includes("rate_card_default_output_tokens"));
+      assert.ok(receipt.estimationBasis.expectedOutputTokens.every((basis) =>
+        ["rate_card_default_output_tokens", "observed_mean_output_tokens"].includes(basis)));
       assert.equal(receipt.estimationBasis.budgetAdmission, "conservative_cold_upper_bound");
     });
   }
@@ -1344,4 +1365,216 @@ test("Stage 3B runtime: verified ordinary bugfix starts on Gemini low, keeps flo
   assert.equal(customCall.probeEstimate.proposed.tokens.output, 256);
   assert.equal(customCall.estimationBasis.proposedOutputTokens, "rate_card_thinking_level_estimate");
   assert.deepEqual(customReceipt.estimationBasis.expectedOutputTokens, ["rate_card_thinking_level_estimate"]);
+});
+
+// ---- Remediation: rate limits, bounded retries, accounting, reservations -------------------------------------------
+const retryPolicy = { retry: { maxAttempts: 2, maxWaitMs: 5000, baseBackoffMs: 100 } };
+const boundedSettings = { transport: "sse", retry: { enabled: true, maxRetries: 2, provider: { maxRetries: 0 } } };
+const rejected = (h, routed, status, headers, errorMessage = "rate limited") => {
+  h.handlers.get("after_provider_response")({ status, headers });
+  h.handlers.get("message_end")({ message: { ...routed.model, role: "assistant", model: routed.model.id,
+    thinkingLevel: routed.thinkingLevel, stopReason: "error", errorMessage, durationMs: 5,
+    content: [], usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } } });
+};
+
+test("a 429 before generation is settled as rejected (not unknown billing) and the retry honors Retry-After", async (t) => {
+  const h = harness(t, "weighted", { overrides: retryPolicy, providerSettings: boundedSettings });
+  const first = h.route(request());
+  rejected(h, first, 429, { "retry-after-ms": "120" });
+  const retry = h.route({ ...request(), reason: "retry", previous: first });
+  assert.ok(retry instanceof Promise, "a blocked provider must delay the retry instead of sending it immediately");
+  const started = performance.now();
+  const routed = await retry;
+  assert.ok(performance.now() - started >= 100, "the retry waited for Retry-After");
+  assert.ok(routed.model);
+  h.complete(routed);
+  h.handlers.get("agent_settled")({ aborted: false });
+  const events = h.readTrace();
+  const [failed, recovered] = events.filter((entry) => entry.type === "call");
+  assert.equal(failed.failure.kind, "rate_limited");
+  assert.equal(failed.failure.unbilledRejection, true);
+  assert.equal(failed.failure.retryAfterMs, 120);
+  assert.equal(failed.budgetAfter.unknownCalls, 0);
+  assert.equal(failed.budgetAfter.rejectedCalls, 1);
+  assert.equal(recovered.failure, null);
+  assert.ok(events.some((entry) => entry.type === "pacing_wait" && entry.reason === "retry_after"));
+  const receipt = events.at(-1);
+  assert.equal(receipt.status, "settled", "a recovered transient failure does not define the outcome");
+  assert.equal(receipt.accountingComplete, true);
+  assert.equal(receipt.providerFailures[0].kind, "rate_limited");
+});
+
+test("bounded retries stop after the policy limit and the task is reported rate_limited", async (t) => {
+  const h = harness(t, "weighted", { overrides: { retry: { maxAttempts: 1, maxWaitMs: 5000, baseBackoffMs: 100 } },
+    providerSettings: { ...boundedSettings, retry: { ...boundedSettings.retry, maxRetries: 1 } } });
+  let routed = h.route(request());
+  rejected(h, routed, 429, { "retry-after-ms": "10" });
+  routed = await h.route({ ...request(), reason: "retry", previous: routed });
+  rejected(h, routed, 429, { "retry-after-ms": "10" });
+  assert.throws(() => h.route({ ...request(), reason: "retry", previous: routed }), /retry budget/);
+  h.handlers.get("agent_settled")({ aborted: false });
+  assert.equal(h.readTrace().at(-1).status, "rate_limited");
+});
+
+test("agent retries are rejected unless the policy bounds them; provider retries never are", (t) => {
+  assert.throws(() => harness(t, "weighted", { providerSettings: boundedSettings }).route(request()));
+  assert.throws(() => harness(t, "weighted", { overrides: retryPolicy,
+    providerSettings: { ...boundedSettings, retry: { ...boundedSettings.retry, maxRetries: 3 } } }).route(request()));
+  assert.throws(() => harness(t, "weighted", { overrides: retryPolicy,
+    providerSettings: { ...boundedSettings, retry: { ...boundedSettings.retry, provider: { maxRetries: 1 } } } }).route(request()));
+});
+
+test("RPM pacing delays instead of dispatching into a known limit, and an impossible request is refused", async (t) => {
+  const h = harness(t, "weighted", { overrides: {
+    ...retryPolicy,
+    rateLimits: [{ provider: "synthetic-none", requestsPerMinute: 1 }, { provider: "google", requestsPerMinute: 1 },
+      { provider: "openai-codex", requestsPerMinute: 1 }],
+    retry: { maxAttempts: 2, maxWaitMs: 1000, baseBackoffMs: 100 },
+  } });
+  const first = h.route(request());
+  h.complete(first);
+  // Both providers' one-request window is spent by the first call to `first`'s provider; the other provider is free.
+  const second = h.route({ ...request(), reason: "continuation", previous: first,
+    messages: [...request().messages, { role: "assistant", content: [{ type: "text", text: "x" }] }] });
+  const settled = await second;
+  assert.notEqual(settled.model.provider, first.model.provider, "paced away from the exhausted provider rather than waiting a minute");
+  h.complete(settled);
+  assert.throws(() => h.route({ ...request(), reason: "continuation", previous: settled,
+    messages: [...request().messages, { role: "assistant", content: [{ type: "text", text: "y" }] }] }), /No quality-eligible choice/);
+  const blocked = h.readTrace().filter((entry) => entry.type === "route_blocked").at(-1);
+  assert.ok(blocked.policy.evidence.preDispatch.every((item) => item.rejectedBy.includes("rate_limit_wait_exceeded")));
+});
+
+test("budget reservation reflects the projected prompt, so Sol stays dispatchable after real spend", (t) => {
+  const tight = { taskCostCeilingUsd: 0.05 };
+  const unbounded = harness(t, "weighted", { overrides: { ...tight } });
+  const full = unbounded.route(request());
+  unbounded.complete(full);
+  const bounded = harness(t, "weighted", { overrides: { ...tight, reservation: { inputSafetyMultiplier: 1.5, maxOutputTokens: 256 } } });
+  const calls = [];
+  for (let i = 0; i < 4; i++) {
+    const routed = bounded.route({ ...request(), reason: i ? "continuation" : "user", previous: calls.at(-1),
+      messages: [...request().messages, ...calls.map(() => ({ role: "assistant", content: [{ type: "text", text: "s" }] }))] });
+    bounded.complete(routed);
+    calls.push(routed);
+  }
+  const [firstCall] = bounded.readTrace().filter((entry) => entry.type === "call");
+  const economics = firstCall.policy.evidence.preDispatch[0].assessment.economics.proposed;
+  // 4000-token window * upperInput 2 + 400 * 2 would be $0.0088 unbounded; the reservation uses the prompt, not the window.
+  assert.ok(economics.modeledColdCostUsd < (4000 * 2 + 400 * 2) / 1e6);
+  assert.equal(bounded.readTrace().filter((entry) => entry.type === "route_blocked").length, 0);
+});
+
+test("the output cap rewrites only the provider's output-token field, never the context", (t) => {
+  const h = harness(t, "weighted", { hosted: true, mode: "coding", overrides: { reservation: { inputSafetyMultiplier: 1.5, maxOutputTokens: 256 } } });
+  const routed = h.route(request());
+  const payload = routed.model.provider === "google"
+    ? { generationConfig: { maxOutputTokens: 4096, temperature: 1 }, contents: [{ role: "user" }] }
+    : { max_output_tokens: 4096, input: [{ role: "user" }] };
+  const sent = h.handlers.get("before_provider_request")({ payload }, h.ctx);
+  assert.equal(sent.generationConfig?.maxOutputTokens ?? sent.max_output_tokens, 256);
+  assert.deepEqual(sent.contents ?? sent.input, payload.contents ?? payload.input);
+  assert.equal(payload.generationConfig?.maxOutputTokens ?? payload.max_output_tokens, 4096, "the original payload is not mutated");
+  h.complete(routed);
+});
+
+test("scope audit lets Best start on Gemini for an ordinary workspace without verifiedScope, and refuses it when a sensitive segment exists", async (t) => {
+  const ordinary = harness(t, "weighted", { mode: "coding", repository: true, scopeAudit: "1", manifest: {
+    repository: { readRoots: [], editRoots: [] }, read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 8 } });
+  const first = ordinary.route(request("Read answer.cjs"));
+  assert.equal(first.model.provider, "google");
+  ordinary.complete(first);
+  const audit = ordinary.readTrace().find((entry) => entry.type === "scope_audit");
+  assert.equal(audit.result, "ordinary");
+  assert.match(audit.basis, /audited/);
+
+  // payments/ is a sensitive prefix and sits inside the readable roots, so the audit must not call the workspace ordinary.
+  const sensitive = harness(t, "weighted", { mode: "coding", repository: true, scopeAudit: "1" });
+  const guarded = sensitive.route(request("Read answer.cjs"));
+  assert.equal(guarded.model.provider, "openai-codex");
+  sensitive.complete(guarded);
+});
+
+test("rules engine: four repeated edits keep the escalated Sol tier instead of being cancelled by the savings gate", async (t) => {
+  const h = harness(t, "rules", { mode: "coding", repository: true, scopeAudit: "1" });
+  const work = request("Read answer.cjs");
+  const messages = [...work.messages];
+  let previous = h.route(work);
+  h.complete(previous);
+  for (let i = 1; i <= 4; i++) {
+    messages.push(
+      { role: "assistant", content: [{ type: "toolCall", id: `e${i}`, name: "task_patch", arguments: { changes: [{ path: "answer.cjs", oldText: "a", newText: "b" }] } }] },
+      { role: "toolResult", toolName: "task_patch", toolCallId: `e${i}`, isError: false,
+        details: { outcome: { category: "passed", tool: "task_patch", executed: true, workspaceRevision: i } } });
+    previous = h.route({ ...work, messages: [...messages], reason: "continuation", previous });
+    h.complete(previous);
+  }
+  assert.equal(previous.model.provider, "openai-codex");
+  const last = h.readTrace().filter((entry) => entry.type === "call").at(-1);
+  assert.ok(last.policy.rules.includes("repeated_edit_escalation"));
+  assert.ok(!last.policy.rules.includes("stay_cheaper_or_equal"));
+});
+
+test("only definite pre-generation rejections settle at zero: 5xx, interrupted streams and timeouts stay unknown", (t) => {
+  const outcome = (status, { usageTokens = 0, content = [], headers } = {}) => {
+    const h = harness(t, "weighted", { overrides: retryPolicy, providerSettings: boundedSettings });
+    const routed = h.route(request());
+    if (status !== null) h.handlers.get("after_provider_response")({ status, headers });
+    h.handlers.get("message_end")({ message: { ...routed.model, role: "assistant", model: routed.model.id,
+      thinkingLevel: routed.thinkingLevel, stopReason: "error", errorMessage: status === null ? "socket hang up" : "failed", durationMs: 5,
+      content, usage: { input: 0, output: usageTokens, cacheRead: 0, cacheWrite: 0, totalTokens: usageTokens } } });
+    return h.readTrace().find((entry) => entry.type === "call").budgetAfter;
+  };
+  assert.equal(outcome(429).unknownCalls, 0);
+  assert.equal(outcome(401).unknownCalls, 0);
+  assert.equal(outcome(503).unknownCalls, 1, "a 5xx is not proof that nothing was generated");
+  assert.equal(outcome(null).unknownCalls, 1, "a dropped connection is ambiguous");
+  assert.equal(outcome(200).unknownCalls, 1, "an error after a 200 means the stream was interrupted");
+  assert.equal(outcome(429, { content: [{ type: "text", text: "partial" }] }).unknownCalls, 1, "output present means it was not a clean rejection");
+  assert.equal(outcome(429, { usageTokens: 7 }).unknownCalls, 1, "reported usage is never discarded");
+});
+
+test("a retried request is never double counted: a 429 then a success costs exactly one call", async (t) => {
+  const h = harness(t, "weighted", { overrides: retryPolicy, providerSettings: boundedSettings });
+  const first = h.route(request());
+  rejected(h, first, 429, { "retry-after-ms": "10" });
+  const second = await h.route({ ...request(), reason: "retry", previous: first });
+  h.complete(second);
+  h.handlers.get("agent_settled")({ aborted: false });
+  const receipt = h.readTrace().at(-1);
+  assert.equal(receipt.budget.unknownCalls, 0);
+  assert.equal(receipt.budget.rejectedCalls, 1);
+  assert.equal(receipt.budget.tokens.input + receipt.budget.tokens.output, usage.input + usage.output);
+});
+
+test("a call whose real prompt exceeds the calibrated reservation is recorded as a breach and tightens later calls", (t) => {
+  const h = harness(t, "weighted", { overrides: { taskCostCeilingUsd: 1, reservation: { inputSafetyMultiplier: 1.1, maxOutputTokens: 256 } } });
+  const routed = h.route(request());
+  h.handlers.get("after_provider_response")({ status: 200 });
+  h.handlers.get("message_end")({ message: { ...routed.model, role: "assistant", model: routed.model.id, thinkingLevel: routed.thinkingLevel,
+    usage: { input: 3500, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 3700 }, stopReason: "stop", durationMs: 11 } });
+  const breach = h.readTrace().find((entry) => entry.type === "reservation_breach");
+  assert.ok(breach && breach.actualUsd > breach.reservedUsd);
+  const next = h.route({ ...request(), reason: "continuation", previous: routed,
+    messages: [...request().messages, { role: "assistant", content: [{ type: "text", text: "x" }] }] });
+  h.complete(next);
+  const [, second] = h.readTrace().filter((entry) => entry.type === "call");
+  const modeled = second.policy.evidence.preDispatch[0].assessment.economics.proposed.modeledColdCostUsd;
+  assert.ok(modeled > breach.reservedUsd, "the learned under-estimate ratio raised the next reservation");
+});
+
+test("audited ordinary scope does not bypass later sensitive checks: a denied sensitive read floors routing to Sol", async (t) => {
+  const h = harness(t, "weighted", { mode: "coding", repository: true, scopeAudit: "1", manifest: {
+    repository: { readRoots: [], editRoots: [] }, read: ["answer.cjs"], edit: [], tests: {}, deadlineMs: 10000, maxTurns: 8 } });
+  const work = request("Read answer.cjs");
+  const first = h.route(work);
+  assert.equal(first.model.provider, "google");
+  h.complete(first);
+  await assert.rejects(h.tools.get("task_read").execute("r", { path: "payments/code.cjs" }), /denied/);
+  const next = h.route({ ...work, reason: "continuation", previous: first,
+    messages: [...work.messages, { role: "assistant", content: [{ type: "text", text: "x" }] }] });
+  assert.equal(next.model.provider, "openai-codex");
+  h.complete(next);
+  // A refused read of an unlisted path is a probe: scope becomes unknown (still floored to frontier), never ordinary.
+  assert.notEqual(h.readTrace().filter((entry) => entry.type === "call").at(-1).policy.evidence.scope, "ordinary");
 });

@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { classifyConfinedScope, validPath } from "./scope.ts";
+import { classifyConfinedScope, containsSegments, validPath } from "./scope.ts";
 import { harborTestSeccomp } from "./harbor-test-seccomp.ts";
 
 const maxFileBytes = 64 * 1024;
@@ -19,9 +19,13 @@ const maxBatchReadBytes = maxFileBytes;
 const maxTestDiagnosticChars = 1800;
 const maxTestOutputPageLines = 200;
 const maxTestFailureReports = 32;
+const maxFailedTestLabels = 64;
+/** A single test run is capped so one hung run cannot consume the whole task deadline. */
+const minTestRunMs = 60_000;
 const maxSnapshotFileBytes = 2 * 1024 * 1024;
 const maxSnapshotBytes = 32 * 1024 * 1024;
 const maxEntries = 8192;
+const maxAuditEntries = 200_000;
 const maxResults = 100;
 const denied = "Coding task file access denied.";
 const protectedPart = /^(?:\.|.*(?:verif|secret|credential|token|password|private[-_]?key|api[-_]?key)|auth(?:[-_.]|$)|(?:verifiers?|node_modules|__pycache__|site-packages|venv)$|id_(?:rsa|ed25519)|.*\.(?:pem|key|p12|pfx)$)/i;
@@ -39,6 +43,7 @@ export type FailurePhase =
   | "environment_failure"
   | "genuine_recovery";
 
+export type ScopeAudit = { result: "ordinary" | "sensitive" | "unknown"; entries: number; matched: string[]; basis?: string };
 export type CodingToolFailureCategory = "policy_rejected" | "validation_error" | "execution_failed" | "runtime_limit";
 export type CodingToolOutcome = {
   category: CodingToolFailureCategory | "passed";
@@ -146,12 +151,14 @@ export function summarizeTestFailure(failureId: string, testName: string, exitCo
   const summary: { total?: number; passed?: number; failed?: number; skipped?: number } = {};
   const failedTests: string[] = [];
   const seenFailed = new Set<string>();
+  let failedTestsTruncated = false;
   const addFailedTest = (label: string) => {
-    const trimmed = label.trim().slice(0, 160);
-    if (trimmed && !seenFailed.has(trimmed) && failedTests.length < 12) {
-      seenFailed.add(trimmed);
-      failedTests.push(trimmed);
-    }
+    // pytest appends the assertion message after " - ". A changed message is not a different test.
+    const trimmed = label.trim().replace(/\s+-\s+.*$/, "").slice(0, 160);
+    if (!trimmed || seenFailed.has(trimmed)) return;
+    if (failedTests.length >= maxFailedTestLabels) { failedTestsTruncated = true; return; }
+    seenFailed.add(trimmed);
+    failedTests.push(trimmed);
   };
 
   const priority: string[] = [];
@@ -232,13 +239,14 @@ export function summarizeTestFailure(failureId: string, testName: string, exitCo
     compact.excerpts.pop();
     compact.truncated = true;
   }
-  return { compact, lines, failureFingerprint, failedTests };
+  return { compact, lines, failureFingerprint, failedTests, failedTestsTruncated };
 }
 
 type TrackedTestState = {
   lastRevision: number;
   lastFingerprint: string | null;
   failedSubtests: Set<string>;
+  failedTestsTruncated?: boolean;
   openFailure: boolean;
 };
 
@@ -333,8 +341,70 @@ export class CodingTask {
     return Object.keys(this.manifest.tests);
   }
 
-  verifiedOrdinaryPaths(prefixes: readonly string[]): string[] | null {
-    if (this.manifest.verifiedScope !== "ordinary") return null;
+  private scopeAuditResult: ScopeAudit | null = null;
+
+  /** Evidence behind the starting scope, for the trace. Null before any audit ran. */
+  scopeEvidence(): ScopeAudit | null {
+    return this.scopeAuditResult;
+  }
+
+  /**
+   * Lists directory and file names (never contents) under the manifest roots and reports whether any path
+   * contains a sensitive segment anywhere. Fails closed to "unknown" on any error, symlink escape or size overflow.
+   */
+  auditScope(prefixes: readonly string[]): ScopeAudit {
+    const roots = [...(this.manifest.repository?.readRoots ?? []), ...(this.manifest.repository?.editRoots ?? [])];
+    const matched: string[] = [];
+    const skipped = new Set(["node_modules", ".git", "__pycache__", "site-packages", "venv", ".venv"]);
+    let entries = 0;
+    let failed = false;
+    const visit = (path: string, depth: number) => {
+      if (failed || depth > 24) { failed = true; return; }
+      let names: { name: string; directory: boolean; symlink: boolean }[] = [];
+      try {
+        this.inDirectory(path.split("/"), (dir) => {
+          const handle = opendirSync(dir, { bufferSize: 64 });
+          try {
+            let entry;
+            while ((entry = handle.readSync()) !== null) {
+              names.push({ name: entry.name, directory: entry.isDirectory(), symlink: entry.isSymbolicLink() });
+            }
+          } finally {
+            handle.closeSync();
+          }
+        });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") return;
+        failed = true;
+        return;
+      }
+      for (const { name, directory, symlink } of names) {
+        if (++entries > maxAuditEntries) { failed = true; return; }
+        const child = `${path}/${name}`;
+        if (prefixes.some((prefix) => containsSegments(prefix, child))) {
+          if (matched.length < 5) matched.push(child);
+          continue;
+        }
+        if (symlink) { failed = true; return; }
+        if (directory && !skipped.has(name)) visit(child, depth + 1);
+        if (failed) return;
+      }
+    };
+    for (const root of roots) {
+      if (prefixes.some((prefix) => containsSegments(prefix, root))) { matched.push(root); continue; }
+      visit(root, 0);
+    }
+    const result: ScopeAudit["result"] = matched.length ? "sensitive" : failed ? "unknown" : "ordinary";
+    return { result, entries, matched };
+  }
+
+  /**
+   * Paths that are verified ordinary at the start of the task, or null. A manifest may attest `verifiedScope: "ordinary"`;
+   * with `audit` the router also verifies the workspace itself. Either way the audit must find no sensitive path.
+   */
+  verifiedOrdinaryPaths(prefixes: readonly string[], audit = false): string[] | null {
+    if (this.manifest.verifiedScope !== "ordinary" && !audit) return null;
     const roots = [
       ...(this.manifest.repository?.readRoots ?? []),
       ...(this.manifest.repository?.editRoots ?? []),
@@ -348,6 +418,8 @@ export class CodingTask {
       ...testEntries.flatMap((entry) => [entry.path, ...(entry.include ?? []), ...(entry.pythonPath ?? [])]),
     ];
     if (classifyConfinedScope(allPaths, prefixes, [...roots, ...pythonPaths]) !== "ordinary") return null;
+    this.scopeAuditResult = { ...this.auditScope(prefixes), basis: this.manifest.verifiedScope === "ordinary" ? "manifest_attested_and_audited" : "workspace_audited" };
+    if (this.scopeAuditResult.result !== "ordinary") return null;
     return allPaths;
   }
 
@@ -412,6 +484,7 @@ export class CodingTask {
   private observed<T>(
     operation: () => { value: T; paths: readonly string[] },
     tool: CodingToolOutcome["tool"] = "task_read",
+    requested?: readonly string[],
   ): T {
     this.checkTime();
     let result;
@@ -422,7 +495,11 @@ export class CodingTask {
         this.observe(error.observedPaths === undefined ? null : error.observedPaths);
         throw error;
       }
-      this.observe(null);
+      // A permitted, well-formed path that does not exist is a mistake, not a probe, so it must not poison the scope.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      const mistake = (code === "ENOENT" || code === "ENOTDIR") && requested?.length
+        && requested.every((path) => this.permitted(path, "read") || this.permitted(path, "edit"));
+      this.observe(mistake ? requested : null);
       throw new CodingToolError(denied, { category: "policy_rejected", tool, executed: false });
     }
     this.observe(result.paths);
@@ -447,7 +524,7 @@ export class CodingTask {
     return this.observed(() => {
       const value = this.sliceTextLines(this.text(path), start, end).text;
       return { value, paths: [path] };
-    });
+    }, "task_read", [path]);
   }
 
   readWithMeta(path: string, start?: number, end?: number) {
@@ -458,7 +535,7 @@ export class CodingTask {
         paths: [path],
         value: { ...sliced, workspaceRevision: this.workspaceRevision, fileSha256: fileDigest(full) },
       };
-    });
+    }, "task_read", [path]);
   }
 
   readMany(requests: readonly ReadRequest[]) {
@@ -880,7 +957,8 @@ export class CodingTask {
       }
       this.checkTime();
       const child = spawn("/usr/bin/bwrap", args, {
-        cwd: "/", env: {}, signal, timeout: Math.max(1, Math.ceil(this.remainingMs())), killSignal: "SIGKILL",
+        cwd: "/", env: {}, signal, killSignal: "SIGKILL",
+        timeout: Math.max(1, Math.ceil(Math.min(this.remainingMs(), Math.max(minTestRunMs, this.manifest.deadlineMs / 2)))),
         stdio: this.testFilter ? ["ignore", "pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
       });
       return await new Promise<string>((resolve, reject) => {
@@ -888,20 +966,22 @@ export class CodingTask {
         const stderr: Buffer[] = [];
         let size = 0;
         let failed = false;
+        let outputTruncated = false;
+        // Verbose-but-valid runs must not be misread as sandbox failures: keep the first bytes, drain the rest
+        // (so the pipe never blocks) and decide the outcome from the exit code.
         const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+          const room = maxFileBytes - size;
           size += chunk.length;
-          if (size <= maxFileBytes) chunks.push(chunk);
-          else if (!failed) {
-            failed = true;
-            child.kill("SIGKILL");
-          }
+          if (room > 0) chunks.push(room >= chunk.length ? chunk : chunk.subarray(0, room));
+          if (size > maxFileBytes) outputTruncated = true;
         };
         child.stdout!.on("data", collect(stdout));
         child.stderr!.on("data", collect(stderr));
         child.on("error", () => { failed = true; });
         child.on("close", (code) => {
           const diagnostics = Buffer.concat(stderr).toString("utf8");
-          const output = Buffer.concat(stdout).toString("utf8") + diagnostics;
+          const output = Buffer.concat(stdout).toString("utf8") + diagnostics
+            + (outputTruncated ? "\n[output truncated at 64 KiB; the exit code decides the result]" : "");
           // Launcher diagnostics can include host paths. Never retry without the sandbox.
           if (failed || code === null || diagnostics.startsWith("bwrap:")) {
             reject(new CodingToolError("Sandboxed test could not run or exceeded its time or output limit.", {
@@ -915,21 +995,25 @@ export class CodingTask {
             }));
           } else if (code !== 0) {
             const failureId = `test-${++this.failureSequence}`;
-            const { compact, lines, failureFingerprint, failedTests } = summarizeTestFailure(failureId, name, code, output);
+            const { compact, lines, failureFingerprint, failedTests, failedTestsTruncated } = summarizeTestFailure(failureId, name, code, output);
             const prev = this.testStates.get(name);
             const wasPassed = this.passedTests.has(name);
-            const newSubtests = failedTests.filter((item) => !prev?.failedSubtests.has(item));
-            const phase: FailurePhase = this.workspaceRevision > 0 && (wasPassed || (prev?.openFailure && newSubtests.length > 0))
-              ? "newly_introduced_regression"
-              : prev?.openFailure && (prev.lastRevision === this.workspaceRevision || prev.lastFingerprint === failureFingerprint)
-                ? "repeated_no_progress"
-                : this.workspaceRevision === 0
-                  ? "pre_edit_reproduction"
+            // A set difference is only evidence of a regression when neither list was cut short.
+            const complete = !failedTestsTruncated && !prev?.failedTestsTruncated;
+            const newSubtests = complete ? failedTests.filter((item) => !prev?.failedSubtests.has(item)) : [];
+            // Before any edit the failure is the bug being reproduced, however many times it is re-run.
+            const phase: FailurePhase = this.workspaceRevision === 0
+              ? "pre_edit_reproduction"
+              : wasPassed || (prev?.openFailure && newSubtests.length > 0)
+                ? "newly_introduced_regression"
+                : prev?.openFailure && (prev.lastRevision === this.workspaceRevision || prev.lastFingerprint === failureFingerprint)
+                  ? "repeated_no_progress"
                   : "post_edit_repair_failure";
             this.testStates.set(name, {
               lastRevision: this.workspaceRevision,
               lastFingerprint: failureFingerprint,
               failedSubtests: new Set([...(prev?.failedSubtests ?? []), ...failedTests]),
+              failedTestsTruncated: failedTestsTruncated || Boolean(prev?.failedTestsTruncated),
               openFailure: true,
             });
             if (this.failureReports.size >= maxTestFailureReports) {

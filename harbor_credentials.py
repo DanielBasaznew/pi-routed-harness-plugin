@@ -44,6 +44,14 @@ def read_private_auth(source: Path) -> dict:
         raise ValueError(_AUTH_ERROR) from None
 
 
+def _min_validity_ms() -> int:
+    try:
+        configured = int(os.environ.get("ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS", ""))
+    except ValueError:
+        return 120_000
+    return min(max(configured, 120_000), 4 * 3_600_000)
+
+
 def auth_document(source: Path | None, classifier_provider: str | None = None) -> dict:
     if classifier_provider is not None and classifier_provider not in CLASSIFIER_PROVIDERS:
         raise ValueError(_CLASSIFIER_AUTH_ERROR)
@@ -72,7 +80,9 @@ def auth_document(source: Path | None, classifier_provider: str | None = None) -
             if not isinstance(value, str) or not _LITERAL.fullmatch(value):
                 raise ValueError
         expires = codex["expires"]
-        if type(expires) is not int or expires <= time.time() * 1000 + 120_000:
+        # The Codex refresh endpoint (auth.openai.com) is outside the network allowlist, so the staged token must
+        # outlive the whole task. Raise the floor with ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS for long practice runs.
+        if type(expires) is not int or expires <= time.time() * 1000 + _min_validity_ms():
             raise ValueError
         result = {
             "google": {"type": "api_key", "key": google["key"]},

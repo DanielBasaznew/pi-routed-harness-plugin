@@ -1,0 +1,10 @@
+{
+  "transport": "sse",
+  "retry": {
+    "enabled": true,
+    "maxRetries": 2,
+    "provider": {
+      "maxRetries": 0
+    }
+  }
+}

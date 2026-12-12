@@ -9,10 +9,13 @@ import { recommendWithJev, type ClassifierRegistry, type JevDecisionOutcome, typ
 import { evaluatePolicy, parsePolicy, type PolicyConfigState, type PolicyDecision, type PolicyModel } from "./policy.ts";
 import { buildRoutingContext } from "./routing-context.ts";
 import {
-  compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget,
-  type CacheState, type CallIdentity, type HorizonForecast, type OutputTokenBasis, type ReportedUsage, type TaskHorizonInput,
+  CallCalibration, compareCalls, estimateCall, LatencyHistory, projectPrefix, TaskBudget,
+  type CacheObservation, type CacheState, type CallIdentity, type HorizonForecast, type OutputTokenBasis, type ReportedUsage, type TaskHorizonInput,
 } from "./cost.ts";
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
+import { classifyFailure, isUnbilledRejection, type FailureClassification } from "./provider-errors.ts";
+import { ProviderPacer } from "./pacing.ts";
+import { applyOutputCap, canCapOutput } from "./output-cap.ts";
 import { isProbeRead, ScopeTracker } from "./scope.ts";
 import {
   buildSubtaskRoutingContext, compareDelegationEconomics, MAX_RESOLVED_SUBTASK_BYTES, parseSubtask, planSubtask,
@@ -138,6 +141,20 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   const prefixes = configState.config?.sensitive.pathPrefixes ?? [];
   const ledgerDirectory = process.env.ROUTED_HARNESS_LEDGER_DIR;
   const latency = new LatencyHistory();
+  const pacer = new ProviderPacer(configState.config?.rateLimits ?? [], configState.config?.retry);
+  // Prior confidence 1 keeps the rate-card behavior until real cache misses are observed.
+  const calibration = new CallCalibration(1, 1);
+  const cacheSlots = new Map<string, CacheObservation>();
+  const slotKey = (target: CallIdentity) => `${target.model}\u0000${target.thinking}`;
+  type TransportSettings = { transport?: string; retry?: { enabled?: boolean; maxRetries?: number; provider?: { maxRetries?: number } } } | undefined;
+  /** Provider-level retries must stay off (they hide billed attempts). Agent-level retries are allowed only when policy bounds them. */
+  const boundedTransport = (settings: TransportSettings) => {
+    const retry = settings?.retry;
+    if (settings?.transport !== "sse" || retry?.provider?.maxRetries !== 0) return false;
+    if (retry.enabled === false) return true;
+    const allowed = configState.config?.retry?.maxAttempts ?? 0;
+    return retry.enabled === true && allowed > 0 && typeof retry.maxRetries === "number" && retry.maxRetries <= allowed;
+  };
   const baseline = configState.config?.models.find((model) => model.tier === "frontier");
   const pin = process.env.ROUTED_HARNESS_PIN;
   const estimateLatency = (target: CallIdentity) => {
@@ -200,6 +217,16 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   let newTask = false;
   let cache: CacheState = null;
   let cacheEpoch = 0;
+  let baselineShadow: CacheObservation | null = null;
+  let consecutiveFailures = 0;
+  let transientFailure = false;
+  let taskFailures: { kind: string; status: number | null; retryAfterMs: number | null; unbilled: boolean }[] = [];
+  /** Any event that can change what a provider has cached invalidates every model's slot. */
+  function invalidateCache(state: "compaction" | "unobserved_call" | null) {
+    cache = state;
+    cacheSlots.clear();
+    baselineShadow = null;
+  }
   const runId = randomUUID();
   function write(record: object): void {
     if (tracePath) appendFileSync(tracePath, JSON.stringify({ runId, rule, ...record }) + "\n", { mode: 0o600 });
@@ -257,9 +284,10 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     };
   }
 
-  type Attempts = { responseCount: number; unverifiedResponse: boolean; payloadBytes?: number };
+  type Attempts = { responseCount: number; unverifiedResponse: boolean; payloadBytes?: number; lastStatus?: number;
+    retryAfterMs?: number | null; outputCap?: { applied: boolean; field: string | null; limit: number | null } };
   let pending: { call: ReturnType<typeof makeCall>; startedAt: number; prefix: ReturnType<typeof projectPrefix>;
-    ledger: TaskBudget; attempts: Attempts; googleResponseIds: Set<string> } | undefined;
+    ledger: TaskBudget; attempts: Attempts; googleResponseIds: Set<string>; pacingId: number | null; pacingWaitMs: number } | undefined;
   let internal: { requestId: string; taskId: string; ledger: TaskBudget; kind: "compaction" | "branch_summary";
     attempts: Attempts; routedModel?: string; routeCount: number } | undefined;
   const newAttempts = (): Attempts => ({ responseCount: 0, unverifiedResponse: false });
@@ -289,6 +317,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     taskClassifiers = [];
     taskDelegations = [];
     taskStatus = "settled";
+    taskFailures = [];
+    consecutiveFailures = 0;
+    transientFailure = false;
     taskTouched = false;
     referenceRequests = 0;
     taskRetries = 0;
@@ -490,14 +521,12 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const referenceMode = (referenceDelegate && trustedReadme) || hostedCoding;
     const delegateEnforce = coding ? {
       journalEnabled: Boolean(ledgerDirectory && tracePath),
-      boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
-        && settings.retry.provider?.maxRetries === 0,
+      boundedTransport: boundedTransport(settings),
       referenceCoding: hostedCoding,
       codingTask: true,
     } : referenceDelegate && trustedReadme ? {
       journalEnabled: Boolean(ledgerDirectory && tracePath),
-      boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
-        && settings.retry.provider?.maxRetries === 0,
+      boundedTransport: boundedTransport(settings),
       referenceProbe: true,
     } : undefined;
     const delegateCeiling = referenceMode ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
@@ -556,6 +585,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       parentRates: parentModel ? rates.get(`${parentModel.provider}/${parentModel.id}`) : undefined,
       resolvedFileRefPaths,
       alreadyExposedPaths: parentExposedPaths,
+      expectedOutputTokens: calibration.expectedOutput(
+        { model: `${approved.model.provider}/${approved.model.id}`, thinking: approved.thinkingLevel }, executionSpec.maxOutputTokens) ?? null,
     }) : null;
     if (comparison && !comparison.economical) {
       write({ ...trace, comparison, status: "delegation_uneconomical", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
@@ -672,7 +703,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     finishInternal(null, true);
     resetTask();
-    cache = null;
+    invalidateCache(null);
     cacheEpoch++;
     write({ type: "extension_loaded", model: coding ? "routed-harness/coding" : "routed-harness/probe" });
     if (policyDiagnostic && (optIn || coding)) {
@@ -706,8 +737,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         phase = "coding_task_init";
         codingTask = new CodingTask(ctx.cwd, manifest, harborJson,
           (paths) => scope.observeVerified(paths));
-        const verifiedInitialPaths = codingTask.verifiedOrdinaryPaths(prefixes);
+        const verifiedInitialPaths = codingTask.verifiedOrdinaryPaths(prefixes, process.env.ROUTED_HARNESS_SCOPE_AUDIT !== "0");
         if (verifiedInitialPaths) scope = new ScopeTracker(prefixes, verifiedInitialPaths);
+        const audit = codingTask.scopeEvidence();
+        if (audit) write({ type: "scope_audit", taskId, result: audit.result, basis: audit.basis ?? null, entries: audit.entries,
+          matched: audit.matched, startingScope: scope.snapshot().classification });
         installTaskTestTool(pi, getCodingTask, codingTask.testNames());
       } catch (error) {
         recordInitFailure(phase, safeErrorReason(error, "Coding task initialization failed."));
@@ -770,12 +804,12 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   });
   pi.on("session_before_compact", (_event, ctx) => {
     if (isAuto(ctx?.model)) return { cancel: true };
-    cache = "compaction";
+    invalidateCache("compaction");
     cacheEpoch++;
     beginInternal("compaction");
   });
   pi.on("session_compact", (event) => {
-    cache = "compaction";
+    invalidateCache("compaction");
     cacheEpoch++;
     parentExposedPaths.clear();
     if (!internal) beginInternal("compaction");
@@ -789,7 +823,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("session_tree", (event) => {
     if (!internal && event.summaryEntry) beginInternal("branch_summary");
     if (internal?.kind === "branch_summary") finishInternal(event.summaryEntry?.usage ?? null, event.fromExtension ?? false);
-    cache = "unobserved_call";
+    invalidateCache("unobserved_call");
     cacheEpoch++;
   });
   pi.on("session_shutdown", () => {
@@ -797,17 +831,33 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     finishInternal(null, true);
     finishPending();
   });
-  pi.on("before_provider_request", ({ payload }) => {
+  pi.on("before_provider_request", ({ payload }, ctx) => {
     const attempts = internal?.attempts ?? pending?.attempts;
     if (!attempts) return;
-    const serialized = JSON.stringify(payload);
+    let outgoing: unknown = payload;
+    const cap = configState.config?.reservation?.maxOutputTokens ?? null;
+    if (cap !== null && pending && !internal) {
+      const { provider, id } = pending.call.selected;
+      const result = applyOutputCap(payload, ctx.modelRegistry.find(provider, id)?.api, cap);
+      attempts.outputCap = { applied: result.applied, field: result.field, limit: result.limit };
+      if (result.applied) outgoing = result.payload;
+      // The reservation assumed this cap. If it cannot be enforced the call must not be sent.
+      else throw new Error("The configured output cap could not be applied to the provider payload; request not sent.");
+    }
+    const serialized = JSON.stringify(outgoing);
     if (serialized !== undefined) attempts.payloadBytes = Buffer.byteLength(serialized);
+    if (outgoing !== payload) return outgoing;
   });
-  pi.on("after_provider_response", ({ status }) => {
+  pi.on("after_provider_response", ({ status, headers }) => {
     const attempts = internal?.attempts ?? pending?.attempts;
     if (!attempts) return;
     attempts.responseCount++;
     attempts.unverifiedResponse ||= status < 200 || status >= 300;
+    attempts.lastStatus = status;
+    if (status === 429 || status >= 500) {
+      const retryAfter = classifyFailure({ status, headers, producedOutput: false }).retryAfterMs;
+      if (retryAfter !== null) attempts.retryAfterMs = retryAfter;
+    }
   });
   pi.on("provider_stream_event", ({ provider, model, data }) => {
     if (!pending || internal || provider !== "google" || pending.call.selected.provider !== provider
@@ -817,7 +867,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || !pending) return;
-    const { call, startedAt, prefix, ledger, attempts, googleResponseIds } = pending;
+    const { call, startedAt, prefix, ledger, attempts, googleResponseIds, pacingId, pacingWaitMs } = pending;
     pending = undefined;
     const dispatched = { provider: message.provider, id: message.model };
     const matched = sameModel(call.selected, dispatched);
@@ -832,14 +882,54 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     // A finished matching stream identifies one logical response in retry-off active mode.
     const googleStreamMatched = call.routingMode === "active" && matched && target.model.startsWith("google/")
       && attempts.responseCount === 0 && googleResponseIds.size === 1 && Boolean(message.responseId && googleResponseIds.has(message.responseId));
-    const reconciled = ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
+    const producedOutput = hasUsage || (Array.isArray(message.content) && message.content.length > 0);
+    const failure: FailureClassification | null = message.stopReason === "error" && matched
+      ? classifyFailure({ status: attempts.lastStatus ?? null, errorMessage: message.errorMessage, producedOutput,
+        headers: attempts.retryAfterMs != null ? { "retry-after-ms": String(attempts.retryAfterMs) } : undefined })
+      : null;
+    // A request rejected before generation (HTTP 429, other 4xx/5xx with no usage or content) was not billed.
+    const unbilled = Boolean(failure && attempts.responseCount <= 1 && googleResponseIds.size === 0
+      && isUnbilledRejection(failure, { producedOutput }));
+    const reconciled = unbilled ? ledger.settleRejected(call.requestId) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
       (attempts.responseCount !== 1 && !googleStreamMatched) || googleResponseIds.size > 1 || attempts.unverifiedResponse
       || message.stopReason === "error" || message.stopReason === "aborted");
     const stale = cacheEpoch !== call.cacheEpoch;
-    if (hasUsage && !stale && message.stopReason !== "error" && message.stopReason !== "aborted") {
-      cache = { target, prefix, observedAt: performance.now(), reusableTokens: cacheRead + cacheWrite };
-    } else if (!stale) {
-      cache = "unobserved_call";
+    const projectedInputTokens = prefix.reduce((sum, part) => sum + part.tokens, 0);
+    const succeeded = hasUsage && message.stopReason !== "error" && message.stopReason !== "aborted";
+    const providerKey = call.selected.provider;
+    if (pacingId !== null) pacer.settle(providerKey, pacingId, unbilled ? null : hasUsage ? totalTokens : "keep");
+    if (failure) {
+      taskFailures.push({ kind: failure.kind, status: failure.status, retryAfterMs: failure.retryAfterMs, unbilled });
+      consecutiveFailures++;
+      if (failure.kind === "rate_limited" || failure.kind === "overloaded") {
+        transientFailure = true;
+        pacer.noteRateLimited(providerKey, failure.retryAfterMs);
+      }
+    } else if (message.stopReason !== "error" && message.stopReason !== "aborted") {
+      consecutiveFailures = 0;
+      pacer.noteSuccess(providerKey);
+    }
+    const reservedBoundUsd = call.probeEstimate.proposed?.modeledColdCostUsd ?? null;
+    if (configState.config?.reservation && reservedBoundUsd !== null && reconciled?.costUsd != null && reconciled.costUsd > reservedBoundUsd) {
+      // The input estimate is calibrated, not enforceable. Record the breach; the next assessment already uses actual spend.
+      write({ type: "reservation_breach", requestId: call.requestId, taskId, reservedUsd: reservedBoundUsd, actualUsd: reconciled.costUsd });
+    }
+    if (succeeded && !stale) {
+      const rate = rates.get(target.model);
+      const observation: CacheObservation = { target, prefix, observedAt: performance.now(),
+        // Implicit-cache providers cache the whole prompt after a call; explicit-write providers report what they wrote.
+        reusableTokens: rate?.cacheMode === "write" ? cacheRead + cacheWrite : input + cacheRead + cacheWrite };
+      cache = observation;
+      cacheSlots.set(slotKey(target), observation);
+      calibration.observeInput(target.model, projectedInputTokens, input + cacheRead + cacheWrite);
+      calibration.observeOutput(target, output);
+      const candidate = call.probeEstimate.proposed?.cacheCandidateTokens ?? 0;
+      if (candidate > 0) calibration.observeReuse(target.model, candidate, cacheRead);
+      // What staying pinned to A would have found warm: the whole previous prompt, valid for A's TTL.
+      if (baseline) baselineShadow = { target: { model: `${baseline.provider}/${baseline.id}`, thinking: "default" }, prefix,
+        observedAt: performance.now(), reusableTokens: input + cacheRead + cacheWrite };
+    } else if (!stale && !unbilled) {
+      invalidateCache("unobserved_call");
     }
     if (matched && message.durationMs !== undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
       latency.observe(target, message.durationMs);
@@ -853,10 +943,15 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         horizon: call.probeEstimate.horizon ?? null });
     }
     if (!matched || message.stopReason === "error" || message.stopReason === "aborted") {
-      taskStatus = message.stopReason === "aborted" ? "aborted" : "error";
+      taskStatus = message.stopReason === "aborted" ? "aborted"
+        : failure?.kind === "rate_limited" ? "rate_limited"
+          : failure?.kind === "overloaded" ? "provider_unavailable" : "error";
       if (message.stopReason === "error") taskRetries++;
+    } else if (transientFailure && succeeded) {
+      // A bounded retry recovered: the transient failure is recorded in the trace but no longer defines the task outcome.
+      transientFailure = false;
+      if (taskStatus === "rate_limited" || taskStatus === "provider_unavailable" || taskStatus === "error") taskStatus = "settled";
     }
-    const projectedInputTokens = prefix.reduce((sum, part) => sum + part.tokens, 0);
     write({
       type: "call",
       ...call,
@@ -874,6 +969,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       latencyMs: actualLatency,
       latencySource: matched ? (message.durationMs === undefined ? "route_to_message_end" : "pi_response") : null,
       attempts: { ...attempts, responseEvidence: googleStreamMatched ? "matched_google_stream" : "http_callbacks" },
+      failure: failure ? { kind: failure.kind, status: failure.status, retryAfterMs: failure.retryAfterMs, unbilledRejection: unbilled,
+        consecutiveFailures } : null,
+      pacing: pacer.enabled ? { waitedMs: pacingWaitMs, window: pacer.snapshot(providerKey) } : null,
       budgetAfter: ledger.snapshot(ceiling),
       reconciliation: {
         ...reconciled,
@@ -898,7 +996,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     if (!pending) return;
     const { call, ledger } = pending;
     const reconciliation = ledger.settleRequest(call.requestId, null);
-    cache = "unobserved_call";
+    invalidateCache("unobserved_call");
     taskStatus = "unobserved";
     write({ type: "call_unobserved", ...call, reconciliation, budgetAfter: ledger.snapshot(ceiling) });
     pending = undefined;
@@ -927,10 +1025,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       ...(coding ? { codingLimits: codingTask?.snapshot() ?? null } : {}),
       ...(benchmark ? { benchmarkMode: runMode, actualBillingBasis: actualBillingUsd === null ? null : "provider_reported_all_calls" } : {}),
       accountingComplete,
+      ...(taskFailures.length ? { providerFailures: taskFailures } : {}),
       referenceBudget: referenceProbe || hostedCoding ? { ceilingUsd: configState.config?.referenceCostCeilingUsd ?? null,
         estimatedUsd: snapshot.referenceEstimatedUsd, actual: false } : null,
       cacheHitRate: totalInput ? snapshot.tokens.cacheRead / totalInput : null, actualBillingUsd,
-      pinnedA: { model: baseline ? `${baseline.provider}/${baseline.id}` : null, basis: "cold_reference_estimate_on_observed_turns",
+      pinnedA: { model: baseline ? `${baseline.provider}/${baseline.id}` : null, basis: "warm_shadow_reference_estimate_on_observed_turns",
         estimateUsd: taskCalls.length && taskCalls.every((call) => call.pinnedEstimateUsd !== null)
           ? taskCalls.reduce((sum, call) => sum + call.pinnedEstimateUsd!, 0) : null },
       ...(taskClassifiers.length || engine?.id === "jev" ? {
@@ -1072,7 +1171,16 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           rule: "reference_probe_boundary" });
         throw new Error("The reference-only probe allows at most two calls on the predefined README task.");
       }
-      if (request.reason === "retry") taskRetries++;
+      if (request.reason === "retry") {
+        taskRetries++;
+        const retryPolicy = configState.config?.retry;
+        if (retryPolicy && consecutiveFailures > retryPolicy.maxAttempts) {
+          taskStatus = transientFailure ? "rate_limited" : "error";
+          write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, rule: "retry_budget_exhausted",
+            consecutiveFailures, maxAttempts: retryPolicy.maxAttempts });
+          throw new Error("The bounded retry budget for provider failures is exhausted.");
+        }
+      }
       const prefix = projectPrefix(request.messages);
       const now = performance.now();
       const previous = request.failed ?? request.previous;
@@ -1085,7 +1193,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         observedCalls: taskCalls.length,
         observedRetries: taskRetries,
       };
-      const estimate = (target: CallIdentity) => estimateCall(target, prefix, cache, rates.get(target.model), now);
+      const estimate = (target: CallIdentity) => {
+        const rate = rates.get(target.model);
+        return estimateCall(target, prefix, cacheSlots.get(slotKey(target)) ?? cache, rate, now,
+          calibration.learned(target, rate?.outputTokens ?? 512));
+      };
       const stayEstimate = staying ? estimate(staying) : null;
       const effectiveCeiling = reference || hosted ? configState.config?.referenceCostCeilingUsd ?? null : ceiling;
       function assess(ref: ModelRef, thinking: string) {
@@ -1093,12 +1205,25 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         const rate = rates.get(target.model);
         const physical = ctx.modelRegistry.find(ref.provider, ref.id);
         let proposed = estimate(target);
+        let pacing;
         if (active && proposed && rate) {
           if (!physical || !(physical.contextWindow > 0) || !(physical.maxTokens > 0)) proposed = null;
-          else proposed.modeledColdCostUsd = (physical.contextWindow * (rate.upperInput ?? Math.max(rate.input, rate.cacheRead, rate.cacheWrite))
-            + physical.maxTokens * (rate.upperOutput ?? rate.output)) / 1e6;
+          else {
+            // Without a reservation policy the bound stays the full context window and full output limit.
+            const reservation = configState.config?.reservation;
+            const capEnforceable = reservation?.maxOutputTokens != null && canCapOutput(physical.api);
+            const outputTokens = capEnforceable ? Math.min(physical.maxTokens, reservation!.maxOutputTokens!) : physical.maxTokens;
+            const inputTokens = reservation
+              ? Math.min(physical.contextWindow, Math.ceil(proposed.projectedTokens
+                * Math.max(reservation.inputSafetyMultiplier, calibration.underestimateRatio(target.model))))
+              : physical.contextWindow;
+            proposed.modeledColdCostUsd = (inputTokens * (rate.upperInput ?? Math.max(rate.input, rate.cacheRead, rate.cacheWrite))
+              + outputTokens * (rate.upperOutput ?? rate.output)) / 1e6;
+            if (pacer.enabled) pacing = pacer.assess(ref.provider, proposed.prefixTokens + proposed.tokens.output);
+          }
         }
         return {
+          pacing,
           economics: compareCalls(stayEstimate, proposed, rate, stayRates, horizonInput),
           budget: budget.snapshot(effectiveCeiling, reference || hosted),
           latency: estimateLatency(target),
@@ -1134,8 +1259,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           frontierEscalated: codingRoute ? frontierEscalated : undefined,
           benchmarkPin: hosted && benchmark ? benchmarkPin : undefined,
           enforce: active ? { journalEnabled: Boolean(ledgerDirectory && tracePath),
-            boundedTransport: settings?.transport === "sse" && settings.retry?.enabled === false
-              && settings.retry.provider?.maxRetries === 0, referenceProbe: reference, referenceCoding: hosted, codingTask: codingRoute } : undefined,
+            boundedTransport: boundedTransport(settings), referenceProbe: reference, referenceCoding: hosted, codingTask: codingRoute } : undefined,
           assess,
           tools: context?.tools ?? { results: 0, openFailures: 0, failedTestCommands: 0, repeatedFailures: 0, recoveredTestCommands: 0 },
           availableModels: (configState.config?.models ?? []).flatMap((entry) => {
@@ -1148,7 +1272,9 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           }),
         }) : undefined;
         if (active && (!policy?.dispatchReady || !policy.approved)) {
-          taskStatus = "blocked";
+          taskStatus = policy?.evidence.preDispatch.some((item) =>
+            item.rejectedBy.some((code) => code === "rate_limit_wait_exceeded" || code === "request_exceeds_rate_limit"))
+            ? "rate_limited" : "blocked";
           latest = { mode: "active", taskId, summary: policy?.explanation ?? "Routing denied." };
           write({ type: "route_blocked", requestId: randomUUID(), taskId, reason: request.reason, recommendation, policy });
           throw new Error(latest.summary);
@@ -1157,7 +1283,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         const thinking = active ? policy!.approved!.thinkingLevel : request.thinkingLevel;
         const assessment = assess(selected, thinking);
         const pinnedKey = baseline ? `${baseline.provider}/${baseline.id}` : null;
-        const pinnedEstimate = pinnedKey ? estimateCall({ model: pinnedKey, thinking: "default" }, prefix, null, rates.get(pinnedKey), now) : null;
+        const pinnedTarget = { model: pinnedKey ?? "", thinking: "default" };
+        const pinnedEstimate = pinnedKey
+          ? estimateCall(pinnedTarget, prefix, baselineShadow, rates.get(pinnedKey), now,
+            calibration.learned(pinnedTarget, rates.get(pinnedKey)?.outputTokens ?? 512))
+          : null;
         const call = makeCall(request, selected, thinking, recommendation, policy, assessment.economics, assessment.latency,
           pinnedEstimate?.cost.totalUsd ?? null, resolved.jevOutcome);
         const switchExplanation = call.switchReason === "switch_expected_savings" ? " The switch is estimated to save money."
@@ -1172,13 +1302,14 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         }
 
         if (codingRoute) getCodingTask().checkTime();
+        let pacingWaitMs = 0;
         if (request.reason === "direct") {
           if (internal) {
             internal.routedModel = `${model.provider}/${model.id}`;
             internal.routeCount++;
           }
           const reconciliation = internal ? null : budget.reconcile(null);
-          cache = "unobserved_call";
+          invalidateCache("unobserved_call");
           cacheEpoch++;
           write({ type: "direct_route", ...call, accountingRequestId: internal?.requestId ?? null,
             reconciliation, budgetAfter: budget.snapshot(ceiling) });
@@ -1188,7 +1319,14 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
             throw new Error("The request could not be recorded in the task journal.");
           }
           if (reference) referenceRequests++;
-          pending = { call, startedAt: performance.now(), prefix, ledger: budget, attempts: newAttempts(), googleResponseIds: new Set() };
+          pacingWaitMs = assessment.pacing?.waitMs ?? 0;
+          const pacingId = pacer.enabled
+            ? pacer.reserve(selected.provider, (assessment.economics.proposed?.prefixTokens ?? 0) + (assessment.economics.proposed?.tokens.output ?? 0), pacingWaitMs)
+            : null;
+          pending = { call, startedAt: performance.now(), prefix, ledger: budget, attempts: newAttempts(), googleResponseIds: new Set(),
+            pacingId, pacingWaitMs };
+          if (pacingWaitMs > 0) write({ type: "pacing_wait", requestId: call.requestId, taskId, provider: selected.provider,
+            waitMs: pacingWaitMs, reason: assessment.pacing?.reason ?? null });
         }
         if (codingRoute && policy) {
           const genuineSignal = policy.evidence.scope === "sensitive"
@@ -1214,7 +1352,29 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         latestRoutedModel = policy?.approved?.model
           ?? configState.config?.models.find((entry) => sameModel(entry, model))
           ?? null;
-        return { model, thinkingLevel: thinking };
+        const routed = { model, thinkingLevel: thinking };
+        if (pacingWaitMs <= 0 || !pending) return routed;
+        // Honor the pacing or Retry-After wait before the request leaves. An abort releases the reservation unsent.
+        const waitingFor = pending.call.requestId;
+        return new Promise<typeof routed>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            request.signal?.removeEventListener("abort", onAbort);
+            if (pending?.call.requestId === waitingFor) pending.startedAt = performance.now();
+            resolve(routed);
+          }, pacingWaitMs);
+          const onAbort = () => {
+            clearTimeout(timer);
+            if (pending?.call.requestId === waitingFor) {
+              pending.ledger.settleRejected(waitingFor);
+              if (pending.pacingId !== null) pacer.settle(selected.provider, pending.pacingId, null);
+              pending = undefined;
+              taskStatus = "aborted";
+            }
+            reject(new Error("Request aborted while waiting for the provider rate limit."));
+          };
+          if (request.signal?.aborted) onAbort();
+          else request.signal?.addEventListener("abort", onAbort, { once: true });
+        });
       };
       if (!context) return finishRoute({ recommendation: undefined, jevOutcome: null });
       if (engine?.id !== "jev") {

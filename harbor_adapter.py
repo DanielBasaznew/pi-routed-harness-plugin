@@ -15,7 +15,7 @@ from harbor.models.task.config import NetworkMode
 from pydantic import StrictBool
 
 from harbor_credentials import upload_auth
-from benchmark_config import CLASSIFIER_HOSTS, ENGINES, MODES, TASK_ID, allowed_hosts, read_manifest, read_policy, validate_overlay
+from benchmark_config import CLASSIFIER_HOSTS, ENGINES, MODES, TASK_ID, allowed_hosts, read_manifest, read_policy, settings_for_policy, validate_overlay
 
 
 ROOT = Path(__file__).resolve().parent
@@ -182,6 +182,9 @@ class RoutedHarnessPi(Pi):
             )
             if name == "policy.json" and self.benchmark is not None:
                 source = self.benchmark_policy
+            if name == "settings.json" and self.benchmark is not None:
+                source = settings_for_policy(read_policy(self.benchmark_policy), SMOKE / "settings.json",
+                                             ROOT / "benchmark-practice-settings.json")
             target = f"{STAGE}/agent/{name}" if name == "settings.json" else f"{STAGE}/{name}"
             await self._upload_readable_file(environment, source, target)
         await self.exec_as_agent(
