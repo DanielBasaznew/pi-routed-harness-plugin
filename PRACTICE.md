@@ -11,9 +11,8 @@ Both keep the two fixed models (`openai-codex/gpt-6.2-sol`, `google/gemini-3.5-f
 Set `ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS` (for example `2400000`) before long runs: the Codex refresh host `auth.openai.com` is not allowlisted, so a token that would expire mid-task is refused at staging.
 
 ## Rate limits: verified versus assumed
-- **Verified quotas: none.** No quota or limit is stored locally, Pi documents none, and I made no provider calls. Codex via ChatGPT OAuth is governed by subscription usage windows that are not published as RPM/TPM. Gemini limits depend on the API-key tier shown in the Google AI Studio console.
-- `rateLimits` values (Sol 30 RPM / 400k TPM, Gemini 60 RPM / 1M TPM) are **conservative pacing placeholders**, not quotas. They only add delay. They cannot detect a subscription usage-window limit; that arrives as a 429, which is handled by Retry-After and the bounded retry budget (2) and is reported as `infrastructure_rate_limited`.
-- Replace the placeholders with the numbers from your Gemini console before comparing runs.
+- **Gemini quotas (operator-reported from AI Studio):** 15 RPM, 250k TPM, 500 requests per day; RPD is monitored, not enforced by the pacer. **GPT OAuth: none verified.**
+- `rateLimits` values (Sol 30 RPM / 400k TPM, an unverified assumption; Gemini 12 RPM / 200k TPM, set below the operator-reported 15 RPM / 250k TPM / 500 RPD recorded in `providerQuotas`) are pacing limits, not quotas. They only add delay. They cannot detect a subscription usage-window limit; that arrives as a 429, which is handled by Retry-After and the bounded retry budget (2) and is reported as `infrastructure_rate_limited`.
 
 ## Provider transitions (offline-verified unless noted)
 | Transition | Status |
@@ -43,3 +42,10 @@ Expected: starts on Gemini, uses tool calls, escalates to Sol only after a faile
 Stop (abort, no retry) if: any `unknownCalls > 0`, a `reservation_breach`, spend above $0.50 before the first test, a `route_blocked` with `budget_unknown`, more than 2 provider failures, or any credential string in the trace.
 
 Next comparison tasks (non-held-out): `autonomous_worker_summary` (delegation economics) and the Step 9D `spulec__freezegun-582` practice task (check it is not a held-out ID), then A/B/Best on the same IDs. Rate-limit paths are exercised offline only (`tests/active-routing.test.mjs` fault injection); do not trigger live 429s.
+
+## Offline rehearsal (run before any hosted trial)
+`unshare -rn node --test tests/offline-rehearsal.test.mjs` runs real Pi 1.8.0 and both real adapters with the shipped smoke policy, the real task files and a stubbed network: capped requests for Gemini (`generationConfig.maxOutputTokens` on the wire) and Codex (`max_output_tokens`), a tool round trip, escalation to GPT, and the fail-closed path.
+
+## Output cap: what is and is not established
+- Gemini: the cap is in the request Pi builds (`config.maxOutputTokens`) and on the wire. Server enforcement is the documented Gemini API behavior and includes thinking tokens.
+- Codex OAuth: Pi itself sends `max_output_tokens` on every request and the cap lowers it. **Whether the ChatGPT Codex backend enforces it cannot be established offline.** A response above the cap is visible as `usage.output` and, if it exceeds the reservation, as `reservation_breach`.

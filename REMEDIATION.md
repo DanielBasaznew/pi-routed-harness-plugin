@@ -13,3 +13,6 @@ New optional policy fields live in `benchmark-practice-policy.json` (v0.4.0-prac
 8. **Coding task**: pytest messages stripped from test labels, 64 labels, no regression inference from truncated lists, revision-0 reruns are `pre_edit_reproduction`, overflow output no longer fails the sandbox, per-run timeout cap.
 
 Known remaining: Sol to Gemini after a Sol tool call is still incompatible (Pi 1.8.0 signature replay); 4 bwrap tests skipped; no per-call CPU/memory limits; retry behavior and the Codex token-refresh host are unverified live; Python tests need the `harbor` package (not installed here).
+
+## Smoke trial 1 (2026-12-12) and fix
+The first hosted trial failed client-side before any request: the output cap used `structuredClone` (destroying the Gemini `AbortSignal`), targeted `generationConfig` instead of `config`, and relied on a hook exception that Pi swallows. The cap now copies only the path to the limit, refuses payloads it cannot genuinely cap, and fails closed by aborting and replacing the payload. A client failure before any payload exists, or a router refusal, settles at zero (`notDispatched`); every other no-response failure stays unknown.

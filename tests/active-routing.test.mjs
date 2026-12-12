@@ -1578,3 +1578,21 @@ test("audited ordinary scope does not bypass later sensitive checks: a denied se
   // A refused read of an unlisted path is a probe: scope becomes unknown (still floored to frontier), never ordinary.
   assert.notEqual(h.readTrace().filter((entry) => entry.type === "call").at(-1).policy.evidence.scope, "ordinary");
 });
+
+test("a client failure before the adapter built any payload settles at zero; after a payload exists it stays unknown", (t) => {
+  const outcome = (buildPayload) => {
+    const h = harness(t, "weighted", { hosted: true, mode: "coding" });
+    const routed = h.route(request());
+    if (buildPayload) h.handlers.get("before_provider_request")({ payload: { input: [] } }, h.ctx);
+    h.handlers.get("message_end")({ message: { ...routed.model, role: "assistant", model: routed.model.id,
+      thinkingLevel: routed.thinkingLevel, stopReason: "error", errorMessage: "No API key", durationMs: 1, content: [],
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } } });
+    return h.readTrace().find((entry) => entry.type === "call");
+  };
+  const before = outcome(false);
+  assert.equal(before.notDispatched, "client_failure_before_payload");
+  assert.equal(before.budgetAfter.unknownCalls, 0);
+  const after = outcome(true);
+  assert.equal(after.notDispatched, undefined);
+  assert.equal(after.budgetAfter.unknownCalls, 1, "once a payload exists, a failure without a response may have been sent");
+});

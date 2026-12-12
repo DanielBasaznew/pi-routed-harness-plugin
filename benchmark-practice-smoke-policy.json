@@ -1,5 +1,5 @@
 {
-  "version": "0.4.0-practice-smoke",
+  "version": "0.4.1",
   "models": [
     {
       "provider": "openai-codex",
@@ -100,8 +100,8 @@
     },
     {
       "provider": "google",
-      "requestsPerMinute": 60,
-      "tokensPerMinute": 1000000
+      "requestsPerMinute": 12,
+      "tokensPerMinute": 200000
     }
   ],
   "retry": {
@@ -112,5 +112,21 @@
   "reservation": {
     "inputSafetyMultiplier": 1.5,
     "maxOutputTokens": 4096
-  }
+  },
+  "providerQuotas": [
+    {
+      "provider": "google",
+      "model": "google/gemini-3.5-flash-lite",
+      "requestsPerMinute": 15,
+      "tokensPerMinute": 250000,
+      "requestsPerDay": 500,
+      "source": "Google AI Studio console, reported by the operator 2026-12-12; usage then zero",
+      "verified": "operator_reported"
+    },
+    {
+      "provider": "openai-codex",
+      "verified": "none",
+      "note": "Subscription OAuth; the 30 RPM / 400k TPM pacing values are unverified assumptions."
+    }
+  ]
 }

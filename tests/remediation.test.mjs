@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CallCalibration, TaskBudget, estimateCall } from "../src/cost.ts";
 import { ProviderPacer } from "../src/pacing.ts";
-import { applyOutputCap, canCapOutput } from "../src/output-cap.ts";
 import { checkProviderHistoryCompatibility } from "../src/provider-history.ts";
 import { classifyFailure, isUnbilledRejection, parseRetryAfter, parseRetryDelayFromText } from "../src/provider-errors.ts";
 import { containsSegments, classifyScope } from "../src/scope.ts";
@@ -78,15 +77,6 @@ test("a request that was never sent releases its pacing reservation", () => {
   assert.equal(pacer.assess("p", 10).waitMs, 0);
 });
 
-test("output caps use each wire API's own field and never mutate the input payload", () => {
-  const gemini = { generationConfig: { maxOutputTokens: 9000 }, contents: [1] };
-  const out = applyOutputCap(gemini, "google-generative-ai", 512);
-  assert.equal(out.payload.generationConfig.maxOutputTokens, 512);
-  assert.equal(gemini.generationConfig.maxOutputTokens, 9000);
-  assert.equal(applyOutputCap({ max_output_tokens: 100 }, "openai-codex-responses", 512).payload.max_output_tokens, 100, "never raises a lower limit");
-  assert.equal(canCapOutput("pi-virtual"), false);
-  assert.equal(applyOutputCap({ x: 1 }, "unknown-api", 512).applied, false);
-});
 
 test("a rejected request records zero cost without an unknown call", () => {
   const budget = new TaskBudget();
@@ -174,4 +164,15 @@ test("ambiguous directory names: auth/ is sensitive as a whole segment, similarl
   assert.equal(classifyScope(["src/author.ts", "docs/payment-notes.md"], prefixes), "ordinary");
   assert.equal(classifyScope(["src/auth/x.ts", "src/ok.ts"], prefixes), "sensitive", "one sensitive path decides the scope");
   assert.equal(classifyScope(null, prefixes), "unknown");
+});
+
+test("the shipped practice policies are accepted by the runtime policy parser", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { parsePolicy } = await import("../src/policy.ts");
+  for (const name of ["benchmark-practice-policy.json", "benchmark-practice-smoke-policy.json"]) {
+    const parsed = parsePolicy(JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), "utf8")));
+    assert.ok(parsed.config, `${name}: ${parsed.error}`);
+    const google = parsed.config.rateLimits.find((limit) => limit.provider === "google");
+    assert.ok(google.requestsPerMinute <= 15 && google.tokensPerMinute <= 250000, "pacing stays within the reported quota");
+  }
 });

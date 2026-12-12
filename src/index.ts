@@ -15,7 +15,7 @@ import {
 import { checkProviderHistoryCompatibility } from "./provider-history.ts";
 import { classifyFailure, isUnbilledRejection, type FailureClassification } from "./provider-errors.ts";
 import { ProviderPacer } from "./pacing.ts";
-import { applyOutputCap, canCapOutput } from "./output-cap.ts";
+import { applyOutputCap, canCapOutput, unsendablePayload } from "./output-cap.ts";
 import { isProbeRead, ScopeTracker } from "./scope.ts";
 import {
   buildSubtaskRoutingContext, compareDelegationEconomics, MAX_RESOLVED_SUBTASK_BYTES, parseSubtask, planSubtask,
@@ -141,6 +141,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   const prefixes = configState.config?.sensitive.pathPrefixes ?? [];
   const ledgerDirectory = process.env.ROUTED_HARNESS_LEDGER_DIR;
   const latency = new LatencyHistory();
+  // Adapters that call onPayload (before_provider_request) before any bytes leave, for every transport.
+  const payloadHookApis: ReadonlySet<string> = new Set(["google-generative-ai", "openai-codex-responses"]);
   const pacer = new ProviderPacer(configState.config?.rateLimits ?? [], configState.config?.retry);
   // Prior confidence 1 keeps the rate-card behavior until real cache misses are observed.
   const calibration = new CallCalibration(1, 1);
@@ -285,9 +287,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   }
 
   type Attempts = { responseCount: number; unverifiedResponse: boolean; payloadBytes?: number; lastStatus?: number;
-    retryAfterMs?: number | null; outputCap?: { applied: boolean; field: string | null; limit: number | null } };
+    retryAfterMs?: number | null; outputCap?: { applied: boolean; field: string | null; limit: number | null };
+    payloadBuilt?: boolean; refusedBeforeDispatch?: boolean };
   let pending: { call: ReturnType<typeof makeCall>; startedAt: number; prefix: ReturnType<typeof projectPrefix>;
-    ledger: TaskBudget; attempts: Attempts; googleResponseIds: Set<string>; pacingId: number | null; pacingWaitMs: number } | undefined;
+    ledger: TaskBudget; attempts: Attempts; googleResponseIds: Set<string>; pacingId: number | null; pacingWaitMs: number;
+    dispatchApi: string } | undefined;
   let internal: { requestId: string; taskId: string; ledger: TaskBudget; kind: "compaction" | "branch_summary";
     attempts: Attempts; routedModel?: string; routeCount: number } | undefined;
   const newAttempts = (): Attempts => ({ responseCount: 0, unverifiedResponse: false });
@@ -834,15 +838,22 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   pi.on("before_provider_request", ({ payload }, ctx) => {
     const attempts = internal?.attempts ?? pending?.attempts;
     if (!attempts) return;
+    attempts.payloadBuilt = true;
     let outgoing: unknown = payload;
     const cap = configState.config?.reservation?.maxOutputTokens ?? null;
     if (cap !== null && pending && !internal) {
       const { provider, id } = pending.call.selected;
-      const result = applyOutputCap(payload, ctx.modelRegistry.find(provider, id)?.api, cap);
+      const api = ctx.modelRegistry.find(provider, id)?.api;
+      const result = applyOutputCap(payload, api, cap);
       attempts.outputCap = { applied: result.applied, field: result.field, limit: result.limit };
       if (result.applied) outgoing = result.payload;
-      // The reservation assumed this cap. If it cannot be enforced the call must not be sent.
-      else throw new Error("The configured output cap could not be applied to the provider payload; request not sent.");
+      // The reservation assumed this cap. Pi swallows errors thrown by this hook and would send the original payload,
+      // so failing closed means aborting the run and, where cancellation travels in the payload, replacing it.
+      else {
+        attempts.refusedBeforeDispatch = true;
+        ctx.abort();
+        return unsendablePayload(payload, api);
+      }
     }
     const serialized = JSON.stringify(outgoing);
     if (serialized !== undefined) attempts.payloadBytes = Buffer.byteLength(serialized);
@@ -867,7 +878,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
   });
   pi.on("message_end", ({ message }) => {
     if (message.role !== "assistant" || !pending) return;
-    const { call, startedAt, prefix, ledger, attempts, googleResponseIds, pacingId, pacingWaitMs } = pending;
+    const { call, startedAt, prefix, ledger, attempts, googleResponseIds, pacingId, pacingWaitMs, dispatchApi } = pending;
     pending = undefined;
     const dispatched = { provider: message.provider, id: message.model };
     const matched = sameModel(call.selected, dispatched);
@@ -883,21 +894,29 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     const googleStreamMatched = call.routingMode === "active" && matched && target.model.startsWith("google/")
       && attempts.responseCount === 0 && googleResponseIds.size === 1 && Boolean(message.responseId && googleResponseIds.has(message.responseId));
     const producedOutput = hasUsage || (Array.isArray(message.content) && message.content.length > 0);
-    const failure: FailureClassification | null = message.stopReason === "error" && matched
+    // Two cases prove nothing was sent: this router aborted the request itself, or an adapter that always builds its
+    // payload before sending failed without ever building one. Anything else stays unknown.
+    const notDispatched = !producedOutput && attempts.responseCount === 0 && googleResponseIds.size === 0
+      ? attempts.refusedBeforeDispatch ? "output_cap_unenforceable"
+        : !attempts.payloadBuilt && message.stopReason === "error" && payloadHookApis.has(dispatchApi)
+          ? "client_failure_before_payload" : null
+      : null;
+    const failure: FailureClassification | null = message.stopReason === "error" && matched && !notDispatched
       ? classifyFailure({ status: attempts.lastStatus ?? null, errorMessage: message.errorMessage, producedOutput,
         headers: attempts.retryAfterMs != null ? { "retry-after-ms": String(attempts.retryAfterMs) } : undefined })
       : null;
     // A request rejected before generation (HTTP 429, other 4xx/5xx with no usage or content) was not billed.
     const unbilled = Boolean(failure && attempts.responseCount <= 1 && googleResponseIds.size === 0
       && isUnbilledRejection(failure, { producedOutput }));
-    const reconciled = unbilled ? ledger.settleRejected(call.requestId) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
+    const settledAtZero = unbilled || Boolean(notDispatched);
+    const reconciled = settledAtZero ? ledger.settleRejected(call.requestId) : ledger.settleRequest(call.requestId, hasUsage ? message.usage : null, rates.get(target.model),
       (attempts.responseCount !== 1 && !googleStreamMatched) || googleResponseIds.size > 1 || attempts.unverifiedResponse
       || message.stopReason === "error" || message.stopReason === "aborted");
     const stale = cacheEpoch !== call.cacheEpoch;
     const projectedInputTokens = prefix.reduce((sum, part) => sum + part.tokens, 0);
     const succeeded = hasUsage && message.stopReason !== "error" && message.stopReason !== "aborted";
     const providerKey = call.selected.provider;
-    if (pacingId !== null) pacer.settle(providerKey, pacingId, unbilled ? null : hasUsage ? totalTokens : "keep");
+    if (pacingId !== null) pacer.settle(providerKey, pacingId, settledAtZero ? null : hasUsage ? totalTokens : "keep");
     if (failure) {
       taskFailures.push({ kind: failure.kind, status: failure.status, retryAfterMs: failure.retryAfterMs, unbilled });
       consecutiveFailures++;
@@ -928,7 +947,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       // What staying pinned to A would have found warm: the whole previous prompt, valid for A's TTL.
       if (baseline) baselineShadow = { target: { model: `${baseline.provider}/${baseline.id}`, thinking: "default" }, prefix,
         observedAt: performance.now(), reusableTokens: input + cacheRead + cacheWrite };
-    } else if (!stale && !unbilled) {
+    } else if (!stale && !settledAtZero) {
       invalidateCache("unobserved_call");
     }
     if (matched && message.durationMs !== undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
@@ -943,7 +962,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         horizon: call.probeEstimate.horizon ?? null });
     }
     if (!matched || message.stopReason === "error" || message.stopReason === "aborted") {
-      taskStatus = message.stopReason === "aborted" ? "aborted"
+      taskStatus = attempts.refusedBeforeDispatch ? "blocked"
+        : message.stopReason === "aborted" ? "aborted"
         : failure?.kind === "rate_limited" ? "rate_limited"
           : failure?.kind === "overloaded" ? "provider_unavailable" : "error";
       if (message.stopReason === "error") taskRetries++;
@@ -971,6 +991,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       attempts: { ...attempts, responseEvidence: googleStreamMatched ? "matched_google_stream" : "http_callbacks" },
       failure: failure ? { kind: failure.kind, status: failure.status, retryAfterMs: failure.retryAfterMs, unbilledRejection: unbilled,
         consecutiveFailures } : null,
+      ...(notDispatched ? { notDispatched } : {}),
       pacing: pacer.enabled ? { waitedMs: pacingWaitMs, window: pacer.snapshot(providerKey) } : null,
       budgetAfter: ledger.snapshot(ceiling),
       reconciliation: {
@@ -1021,7 +1042,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         ? classifierLatencies[Math.floor(classifierLatencies.length / 2)]!
         : (classifierLatencies[classifierLatencies.length / 2 - 1]! + classifierLatencies[classifierLatencies.length / 2]!) / 2
       : null;
-    write({ type: "task_receipt", taskId, status: event?.aborted ? "aborted" : taskStatus, modelMix: mix, budget: snapshot,
+    write({ type: "task_receipt", taskId, status: event?.aborted && taskStatus !== "blocked" ? "aborted" : taskStatus, modelMix: mix, budget: snapshot,
       ...(coding ? { codingLimits: codingTask?.snapshot() ?? null } : {}),
       ...(benchmark ? { benchmarkMode: runMode, actualBillingBasis: actualBillingUsd === null ? null : "provider_reported_all_calls" } : {}),
       accountingComplete,
@@ -1324,7 +1345,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
             ? pacer.reserve(selected.provider, (assessment.economics.proposed?.prefixTokens ?? 0) + (assessment.economics.proposed?.tokens.output ?? 0), pacingWaitMs)
             : null;
           pending = { call, startedAt: performance.now(), prefix, ledger: budget, attempts: newAttempts(), googleResponseIds: new Set(),
-            pacingId, pacingWaitMs };
+            pacingId, pacingWaitMs, dispatchApi: ctx.modelRegistry.find(selected.provider, selected.id)?.api ?? "" };
           if (pacingWaitMs > 0) write({ type: "pacing_wait", requestId: call.requestId, taskId, provider: selected.provider,
             waitMs: pacingWaitMs, reason: assessment.pacing?.reason ?? null });
         }
