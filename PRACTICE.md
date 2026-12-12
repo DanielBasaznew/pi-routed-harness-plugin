@@ -28,7 +28,7 @@ Set `ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS` (for example `2400000`) before long r
 
 ## Sandbox limits
 CPU and memory are bounded by the existing mechanisms: each test run has a wall-clock cap (`max(60 s, deadline/2)`, never more than the remaining task time), the sandbox tmpfs is 16 MiB, captured output is capped at 64 KiB, and the Docker container limits from the Harbor task apply. Per-process rlimits through `prlimit` were not added: `RLIMIT_AS` breaks V8, `RLIMIT_CPU` is redundant with the wall-clock kill, and `RLIMIT_NPROC` is per-user, so it is unreliable in a user namespace.
-The 4 bwrap tests run with `ROUTED_HARNESS_VERIFY_SANDBOX=1` (3 pass here). The pytest-in-sandbox test still needs `ROUTED_HARNESS_PYTEST_PACKAGES` (a curated pytest site-packages) and stays skipped.
+The sandbox tests run with `ROUTED_HARNESS_VERIFY_SANDBOX=1`. The pytest one also needs `ROUTED_HARNESS_PYTEST_PACKAGES`, a directory named exactly `site-packages` that holds pytest; it passes here with pytest 8.4.1.
 
 ## Smoke task and acceptance criteria
 Task: `adaptive_interval_merge` (non-held-out, `harbor_adaptive_experiment`), mode Best, weighted engine, `benchmark-practice-smoke-policy.json`, one trial.
@@ -47,7 +47,7 @@ Next comparison tasks (non-held-out): `autonomous_worker_summary` (delegation ec
 `unshare -rn node --test tests/offline-rehearsal.test.mjs` runs real Pi 1.8.0 and both real adapters with the shipped smoke policy, the real task files and a stubbed network: capped requests for Gemini (`generationConfig.maxOutputTokens` on the wire) and Codex (`max_output_tokens`), a tool round trip, escalation to GPT, and the fail-closed path.
 
 ## Output cap: what is and is not established
-- Gemini: the cap is in the request Pi builds (`config.maxOutputTokens`) and on the wire. Server enforcement is the documented Gemini API behavior and includes thinking tokens.
+- Gemini: the cap is in the request Pi builds (`config.maxOutputTokens`) and on the wire. Server enforcement was not exercised: no response came near the cap.
 - Codex OAuth: Pi itself sends `max_output_tokens` on every request and the cap lowers it. **Whether the ChatGPT Codex backend enforces it cannot be established offline.** A response above the cap is visible as `usage.output` and, if it exceeds the reservation, as `reservation_breach`.
 
 ## Monitored runs
@@ -59,3 +59,9 @@ Next comparison tasks (non-held-out): `autonomous_worker_summary` (delegation ec
   --output <new directory outside the repo> --credential-file <private 0600 auth file> --execute
 ```
 For A/B/Best comparison use `benchmark-practice-policy.json` for all three modes, a separate `--output` per trial, and `--max-spend-before-test` if the baseline needs more headroom (the same value for all three).
+The monitor also stops a trial above `--max-spend` (default $1.00 for the whole trial) and on Ctrl+C, terminal close or SIGTERM; evidence is sealed in every case. `--task-id` picks one id from a longer list.
+
+Use `harbor_delegate_experiment_v2` for new delegation trials. It is the same task with a verifier that checks the formula, quorum rule and drain limit, and that the delegation records are consistent. The original is kept for the recorded trials.
+
+## Building the results
+`scripts/collect-official.py --input <directory of monitored outputs>` prints `RESULTS.md`; `--write` also fills `runs/` and `traces/`. It reprices every call from the traces, requires each id in A, B and Best from one commit and policy, and never overwrites. Name a repeated attempt with `--superseded NAME=REASON`; it stays listed in the results.

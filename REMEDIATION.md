@@ -19,3 +19,19 @@ The first hosted trial failed client-side before any request: the output cap use
 
 ## Progress tracking (after smoke trial 2)
 The pre-edit reproduction was counted as a first repair attempt, so the first failed repair was reported as `repeated_no_progress` even when it had fixed two of three failing tests. Now only failures after a change count; a run that fixes some failing tests without adding any restarts the count; unchanged, different or additional failures still count; post-edit failures, regressions and sensitive floors escalate as before.
+
+## Practice A/B/Best (2026-12-12, code `e06c34c`) and fixes
+Six trials, all with complete accounting. A passed 2/2 for $0.0470, B 1/2 for $0.0414, Best 2/2 for $0.0605 (28.7% more than A). These are pre-change figures; no hosted trial has run on the code below.
+
+| Finding | Evidence | Disposition |
+|---|---|---|
+| Topic words sent read-only or routine requests to the frontier tier | "Summarize the architecture", "Add a regression test" reproduced offline | Fixed |
+| Every first failed repair went to high effort, so progress tracking could not affect the decision | Trial 03 call 8; unknown scope alone adds 2 points | Fixed: medium first |
+| Escalation timing in trial 03 | Switched on the first call after the first failed repair; the earlier failure was the reproduction | Correct |
+| Best cost more than A in trial 03 | Seven Gemini calls $0.0066, then the switch re-read 6,529 uncached tokens on Sol ($0.0131 of $0.0282) | Valid behavior, real cost of switching |
+| Frontier start in trial 04 | "race condition", "cross-module", "regression" in a request to fix code | Valid cautious choice |
+| Delegation absent in trial 04 | The tool was registered and allowed; the model never called it and no record said so | Not a routing fault; records added |
+| Delegation estimate ignored the parent repeating the child's text | Claimed a saving for files the parent had already read | Fixed |
+| Delegated calls bypassed provider pacing | Code path had no pacer call | Fixed |
+| Monitor lost its report on Ctrl+C and had no total spend limit | Code path | Fixed |
+| Pytest sandbox runner had never been tested here | Test skipped since it was written | Verified, passes |

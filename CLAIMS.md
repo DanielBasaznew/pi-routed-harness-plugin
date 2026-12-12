@@ -1,0 +1,14 @@
+# Claims
+
+Confidence is for the statement as written. Claims about the held-out tasks belong here only after `RESULTS.md` exists.
+
+| Claim | Confidence | Evidence | Where it stops |
+|---|---|---|---|
+| A model change takes effect at the next LLM call | High | `evidence/integration-probe/README.md`, `tests/active-routing.test.mjs` | Pi 1.8.0 |
+| An engine's answer cannot go below a policy floor | High | `src/policy.ts` (`evaluatePolicy`), `tests/policy.test.mjs` | Floors depend on paths the plugin can see |
+| Engines can be swapped without changing the policy | High | `tests/engines.test.mjs`, `tests/active-routing.test.mjs` | Jev is optional and was not used for Best |
+| Every switch is priced before the call and logged with the usage reported after it | High | `src/cost.ts`, call records in `evidence/` | Logged estimates can be well off: see `KNOWN_GAPS.md` |
+| A compaction clears every cache assumption | Medium | `src/index.ts` (`session_compact`), tests | No compaction happened in a live run |
+| The output cap reaches the request that both real Pi adapters build | High | `tests/output-cap.test.mjs`, `tests/offline-rehearsal.test.mjs` | Enforcement by the provider is not shown |
+| A delegated subtask gets only its specification and is accounted once | High offline | `tests/offline-rehearsal.test.mjs` | Network replaced; not repeated live on this version |
+| Routing saves money compared with always using the frontier model | **Not supported** | `REMEDIATION.md`: Best cost 28.7% more in practice | Two tasks, one attempt each |

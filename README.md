@@ -27,6 +27,24 @@ Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`)
 - Harbor: 0.28.0
 - Agent adapter: `harbor_adapter:RoutedHarnessPi`
 
+## Install and run
+
+Install the plugin with the pinned Pi version (Node.js 22.20.0):
+
+```sh
+npm ci
+```
+
+Pi loads it with `--extension src/index.ts`. Run one configuration (`A`, `B` or `Best`) through Harbor on a list of task ids:
+
+```sh
+.venv/bin/python scripts/harbor-benchmark.py --mode Best --engine weighted --ids HELDOUT.md \
+  --tasks <materialized task directories> --manifests harbor_heldout/manifests --policy benchmark-practice-policy.json \
+  --jobs-dir <new directory> --credential-file <private 0600 auth file> --execute
+```
+
+`scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; third-party code is limited to the packages in `package-lock.json`.
+
 ## Step 2 integration probe
 
 Run the following inside a dedicated container with the checkout and Node.js 22.20.0. Make two physical models available through Pi's normal provider authentication and pass only their model IDs to the extension. Use a fresh trace path for each run.

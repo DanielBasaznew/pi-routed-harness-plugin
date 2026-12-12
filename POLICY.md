@@ -1,15 +1,36 @@
-# Routing policy 0.3.0
+# Routing policy 0.4.0
 
-The operator settings are in [policy.json](policy.json). The candidate pool is GPT-6.2 Sol via Codex OAuth and Gemini 3.5 Flash-Lite via the Google Developer API. The tiers are configured, and accepted thinking levels come from the installed model registry. The shipped file has no billing rate cards, established latency baselines, task ceiling, or latency target. Use `ROUTED_HARNESS_POLICY` to provide an operator file.
+## In plain words
+
+The file for evaluation runs is [benchmark-practice-policy.json](benchmark-practice-policy.json), version 0.4.0. The same file is used for A, B and Best.
+
+| Question | Rule |
+|---|---|
+| Which models may run? | GPT-6.2 Sol (frontier) and Gemini 3.5 Flash-Lite (economy). Nothing else. |
+| How much may one task cost? | At most $8.50 at published reference prices. A call that could exceed it is not sent. |
+| How slow may a call be? | A model and effort expected to take over 20 seconds is not chosen. |
+| What is always protected? | Anything under a `payments` or `auth` folder uses the frontier model at medium effort or higher. So does work whose scope cannot be verified. |
+| When does it step up? | A test fails after an edit, a test that used to pass now fails, the same failure repeats, or one file is edited three times without a passing test. |
+| How far does it step up? | First the model, at medium effort. High effort needs a repeated failure without progress, a new regression, work already described as complex, or unverified scope. |
+| When does it step down? | When the failing test passes and nothing else is open, and only if the provider accepts the conversation and the cheaper choice saves money. |
+| When does it never switch? | On a retry, when the policy file disallows switches, and in pinned runs. |
+| What if a provider is busy? | It spaces requests below the configured limits, waits at most 60 seconds, and retries a failed request at most twice. |
+| How do I turn it off? | `/route off` returns Pi to one pinned model. |
+
+A test that fails before any edit is the bug being reproduced, so it does not step up. Text in the task can raise the tier; it can never lower it below these floors.
+
+## Full rules
+
+[policy.json](policy.json) (0.3.0) is the safe default that ships without prices, so it never dispatches actively. The rules below are the same code for every policy file; pacing, retries and the output cap apply only when the file contains `rateLimits`, `retry` and `reservation`. The candidate pool is GPT-6.2 Sol via Codex OAuth and Gemini 3.5 Flash-Lite via the Google Developer API. The tiers are configured, and accepted thinking levels come from the installed model registry. The shipped file has no billing rate cards, established latency baselines, task ceiling, or latency target. Use `ROUTED_HARNESS_POLICY` to provide an operator file.
 
 ## Decision order
 
 1. Require a valid versioned configuration, a recommendation, and valid observed tool counters. Missing or invalid input produces a blocked decision.
 2. Consider only physical models on the allowlist that Pi can find and has authentication configured for. The operator assigns the capability tier. The policy checks Pi's model-specific supported thinking levels.
 3. Apply the configured minimum tier. Work scoped under `payments` or `auth` must use at least the frontier tier and medium thinking. Match whole path segments. Unknown, empty, or invalid scope receives the same floor.
-4. Raise the minimum tier to frontier for an unresolved failed test command after edits, a newly introduced regression, or repeated failures without progress (while allowing verified `pre_edit_reproduction` and `environment_failure` outcomes to stay on the current eligible tier unless other floors forbid it). During a continuation, hold an escalated frontier tier until a previously failing test command succeeds and no observed failures remain open. Recovery permits a downgrade only if the other floors allow it.
+4. Raise the minimum tier to frontier for an unresolved failed test command after edits, a newly introduced regression, repeated failures without progress, or three edits to one file since its last passing run (while allowing verified `pre_edit_reproduction` and `environment_failure` outcomes to stay on the current eligible tier unless other floors forbid it). During a continuation, hold an escalated frontier tier until a previously failing test command succeeds and no observed failures remain open. Recovery permits a downgrade only if the other floors allow it.
 5. Keep the previous model on any permitted retry or no-switch operation. Block direct requests, automatic compaction, branch summaries and cache warming in active mode. If a lock conflicts with an eligibility rule, block.
-6. Check the remaining candidates against provider-history compatibility, switching costs, the task budget, and the latency target. Switches into Gemini 3+ when retained assistant `toolCall` turns come from another provider/model or lack valid per-model `thoughtSignature` bytes fail pre-dispatch with `provider_history_incompatible` (without fabricating signatures or mutating history); compatible alternatives are evaluated through the same gate, valid Gemini-to-GPT upward switches remain allowed, and fresh-context `/delegate` plans carry zero parent tool-call history. A switch with unknown economics is ineligible. A feasible stay wins when switching saves nothing. If staying cannot satisfy the constraints, a priced switch may cost more. Block when no candidate satisfies the constraints.
+6. Check the remaining candidates against provider-history compatibility, switching costs, the task budget, and the latency target. Switches into Gemini 3+ when retained assistant `toolCall` turns come from another provider/model or lack valid per-model `thoughtSignature` bytes fail pre-dispatch with `provider_history_incompatible` (without fabricating signatures or mutating history); compatible alternatives are evaluated through the same gate, valid Gemini-to-GPT upward switches remain allowed, and fresh-context `/delegate` plans carry zero parent tool-call history. A switch with unknown economics is ineligible. A feasible stay wins when switching saves nothing. If staying cannot satisfy the constraints, a priced switch may cost more. A move to a higher tier for quality is priced and logged but never cancelled because of cost. Block when no candidate satisfies the constraints.
 7. Prefer the advised tier and then the prior model within that tier, subject to these checks. Use the advised thinking level when supported, then the lowest supported level above it, then the highest below it that still meets the floor.
 
 The JSONL decision preserves the original recommendation, policy revision, rules applied, summarized evidence, and the approved model and thinking level when present. An override changes the advised tier or effort. A block leaves the approved choice empty.
@@ -24,6 +45,14 @@ Rate cards specify a model ID and source, USD per million tokens for input, outp
 - Net savings is stay cost minus proposed cost. Both cross-model switches and discretionary same-model thinking-effort reductions on warm prefix cache reads require positive estimated net savings (`stay_cheaper_or_equal`). The cache-loss estimate multiplies lost read tokens by the destination's cold rate minus its read rate, floored at zero where both rates apply.
 - For a configured ceiling, compare accounted spend plus the larger of expected cost and modeled cold cost against the ceiling. Missing estimates or unreconciled calls block a budget-constrained candidate. This uses modeled input and output sizes, so it cannot guarantee a provider billing cap. Each observed call reconciles its normalized token buckets once. Use a provider-reported amount when Pi flags it as such. Otherwise use the operator rate card where applicable. Pi catalog estimates are traced separately. Subscription billing is unmeasured. Unsupported write billing splits or unobserved calls may leave the running total incomplete.
 - For a configured latency target, use the median of up to five successful Pi response durations for the same model and effort. Missing samples or an over-target estimate reject the candidate. This covers response duration and does not forecast tool or task wall time.
+
+## Suspected and demonstrated difficulty
+
+Words such as "race condition" or "refactor" in a request to change or diagnose code make the engines start on the frontier tier. This is a suspicion taken from text, recorded as `complexitySignals`. The same words in a request to read, list or describe something, and phrases such as "add a regression test", do not count. Demonstrated difficulty comes only from test results and repeated edits. Starting on the frontier model for suspected complexity is a deliberate cautious choice and can cost more than starting on economy.
+
+## Pacing, retries and the output cap (0.4.0)
+
+`rateLimits` spaces requests per provider, counting delegated child calls. `retry` bounds repeats of a failed request and the longest wait. A provider rejection with no output (for example HTTP 429) is recorded at zero cost; any other missing usage is unknown and blocks further spending. `reservation` sizes the amount held before each call and caps its output tokens. If the cap cannot be written into the request, the request is not sent.
 
 ## Trusted scope and dispatch
 
@@ -41,6 +70,6 @@ Gemini's installed adapter does not emit a success HTTP callback. In active retr
 
 ## Delegation
 
-`/delegate` and the coding tool `task_delegate` evaluate the same allowlist, capability, thinking, budget, provider-compatibility, and latency rules with a cold child context. A protected snapshot or sensitive parent keeps the sensitive classification; in coding mode, snapshots also require `CodingTask` read permission and receive `"ordinary"` scope only when both the parent workspace scope and all delegated paths are verified ordinary without opaque operations. All other delegated scope is unknown and receives the sensitive floor. The child receives zero parent messages (`parentMessagesCopied: 0`) and an empty tool list (`tools: []`), rejecting any returned tool request and prohibiting recursive delegation. Autonomous `task_delegate` is disabled under pinned benchmark baselines (`A`/`B`) and skipped (`delegation_uneconomical`) whenever cold delegation plus return-token overhead is not estimated cheaper than direct parent execution.
+`/delegate` and the coding tool `task_delegate` evaluate the same allowlist, capability, thinking, budget, provider-compatibility, and latency rules with a cold child context. A protected snapshot or sensitive parent keeps the sensitive classification; in coding mode, snapshots also require `CodingTask` read permission and receive `"ordinary"` scope only when both the parent workspace scope and all delegated paths are verified ordinary without opaque operations. All other delegated scope is unknown and receives the sensitive floor. The child receives zero parent messages (`parentMessagesCopied: 0`) and an empty tool list (`tools: []`), rejecting any returned tool request and prohibiting recursive delegation. Autonomous `task_delegate` is disabled under pinned benchmark baselines (`A`/`B`) and skipped (`delegation_uneconomical`) whenever cold delegation plus return-token overhead is not estimated cheaper than direct parent execution. The estimate charges the parent for writing the request, reading the answer, and repeating it when the subtask is a summary or documentation. A child never waits for a provider limit: if the window is full, the parent does the work itself.
 
 A child reserves the modeled upper bound against the parent ceiling before sending one request (`modeledColdCostUsd`), leaving parent model/context/cache intact. The child requests SSE and zero adapter retries, and sends an output cap and abort deadline. Completion releases the reservation and charges observed usage once into the parent ledger.

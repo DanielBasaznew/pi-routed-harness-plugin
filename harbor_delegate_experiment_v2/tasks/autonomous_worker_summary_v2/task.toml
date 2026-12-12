@@ -1,0 +1,13 @@
+schema_version = "1.4"
+
+[task]
+name = "routed-harness/autonomous_worker_summary_v2"
+
+[environment]
+network_mode = "no-network"
+
+[agent]
+timeout_sec = 240
+
+[verifier]
+timeout_sec = 60
