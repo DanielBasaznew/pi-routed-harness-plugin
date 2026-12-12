@@ -115,7 +115,7 @@ One attempt per task (`maxTurns: 24`, `deadlineMs: 600000`, `maxRetries: 0`, `NO
 |---|---|
 | Request pacing and up to two bounded retries | Every original B run stopped on a Gemini rate limit |
 | Scope is checked from the workspace before the first call | Unknown scope sent every original Best task to Sol, and Gemini could not take over afterwards |
-| First failed repair goes to medium effort, not high | High effort added cost on `pyinfra` and `ytmusicapi` |
+| First failed repair goes to medium effort, not high | Every first failed repair jumped to high effort, so progress made by the repair could not affect the choice |
 | Cost estimates learn cache use, prompt size and output; an output cap limits each call | Estimates ran high, and budget checks assumed a full context window |
 | Delegation prices the parent's own extra work and obeys the same limits | It claimed savings that were not there |
 | Private empty home directory in the test sandbox | `hermes-webui` could not start its tests |
