@@ -20,6 +20,14 @@ Failures of this plugin seen in its own runs. The official section comes from a 
 | The in-session test tool could not run the suite | `copier`, `hermes-webui`, `fusesoc`, `ytmusicapi` | Missing `git`, home directory or `auth` package; time or output limit | No |
 | Best cost more than A | `fusesoc` +33%, `pyinfra` +33%, `ytmusicapi` +16% | High effort and extra calls on the last two; more uncached input on `fusesoc` | No compaction occurred |
 
+## Seen in the reproduction (`76a1475`)
+
+| Failure | Where | Cause | Matches a prediction? |
+|---|---|---|---|
+| Run stopped with unknown accounting | Four of five B trials | Gemini HTTP 503 (three) and 429 (`ytmusicapi`) with no pacing or retries | No: usage was missing, not misread |
+| Best never used the economy model | All five Best trials | Same as the first evaluation; Gemini rejected 39 times | No: the floor worked as written |
+| Best cost more than A | `copier` +4.8% | Lower cache hit rate (67% against 87%) | No compaction occurred |
+
 ## Seen in "Best, after fix" (`cf3859d`)
 
 | Failure | Where | Cause | Matches a prediction? |
@@ -31,13 +39,26 @@ Failures of this plugin seen in its own runs. The official section comes from a 
 
 The home-directory error from the first evaluation did not come back, but `hermes-webui` then failed on a blocked `auth` module instead, so that fix did not make its tests run.
 
-## Predictions so far
+## Predictions against actual results
 
-| Scenario | Forecast | Seen in practice or the first evaluation? |
-|---|---:|---|
-| Routing policy drift | 0.15 | No |
-| Prompt-cache loss after compaction | 0.45 | No compaction occurred |
-| Usage-accounting drift | 0.30 | No: every practice receipt matches its trace, and the analysis found no mismatch in 303 official calls |
+[PREDICTIONS.md](PREDICTIONS.md) is unchanged since commit `e2eed78`, pushed on Wednesday 2026-12-09 at 07:30 UTC, before the 20:00 UTC deadline and before any plugin run. What the system actually did is recorded here, not there.
+
+| Scenario | Forecast | Original (303 calls, recovered logs) | Reproduction (283 calls, `runs/A`, `B`, `Best`) | Best, after fix (98 calls, `runs/best-after-fix`) | Happened? | (p - y)^2 |
+|---|---:|---|---|---|---:|---:|
+| Routing policy drift | 0.15 | 0 calls below a floor | 0 of 109 Best calls below a floor | 0 of 98 | 0 | 0.0225 |
+| Prompt-cache loss after compaction | 0.45 | 0 compactions | 0 compactions (one cache epoch per run) | 0 compactions | 0 | 0.2025 |
+| Usage-accounting drift | 0.30 | 0 token mismatches | 15 of 15 receipts equal the traced usage; 4 B calls reported no usage | 5 of 5 receipts equal the traced usage | 0 | 0.0900 |
+
+A and B are pinned runs, so no floor applies to them. No practice run showed any of the three either.
+
+**Why they did not happen.**
+- **Policy drift:** one loader validates the policy, and floors are applied after the engine answers.
+- **Cache loss:** this was the biggest miss. Runs stop at 24 turns, so no session grew long enough to compact.
+- **Accounting drift:** usage for both providers arrives already normalized by Pi's adapters, whose version is pinned, and no field changed during the week.
+
+**A check that first looked like a mismatch.** The [first summary](evidence/official-76a1475/recovered/step-3356-aggregate-and-predictions-check.txt) of the original runs printed `usageMismatches` of 2 for A and 3 for Best. These are five runs stopped at the turn limit, each with one extra message of zero tokens ([25 messages, 24 calls](evidence/official-76a1475/recovered/step-3359-message-count-check.txt)). Comparing tokens found [no difference](evidence/official-76a1475/recovered/step-3361-usage-reconciliation-check.txt).
+
+**Two admitted scenarios have no forecast.** Five scenarios passed Admission, but the predictions cover three. `alt-usage-commit-mode-drift` and `alt-usage-hot-key-partition` were added later, without a probability. None has been added afterwards, and they are not in the score. Both describe faults in a streaming usage pipeline that this plugin does not have.
 
 With all three outcomes at 0, the Brier score is (0.0225 + 0.2025 + 0.0900) / 3 = **0.105**.
 

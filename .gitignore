@@ -23,6 +23,13 @@ npm-debug.log*
 *:Zone.Identifier
 .DS_Store
 
+# Working notes and superseded Interim drafts (kept locally, still in Git history)
+HANDOVER.md
+research/
+interim/alternative/
+interim/diagnostics/
+interim/SWAN_*.md
+
 # Course brief docs (keep local, out of git)
 Technical Challenge/
 Delivery Challenge/

@@ -7,13 +7,13 @@ Preserved historical evidence directories (`evidence/integration-probe/`, `evide
 | Artifact | SHA-256 | Preserved / Source Location |
 |---|---|---|
 | Docker seccomp overlay profile (`seccomp.json`) | `0ea29991ecf82375006a1ff508e3dab2fe55e4fd2cb8977baed7f860efe8e986` | `harbor_coding_smoke/environment/seccomp.json` |
-| Step 9D `common-policy.json` (compact frozen JSON) | `f740323b08f2924af039f9b1ac36cd36f4a71d34f0911a78131d31759b97305a` | `evidence/provenance/step9d-common-policy.compact.json` (recovered from `/home/daniel/.cache/harbor/step9d-config/common-policy.json`) |
+| Step 9D `common-policy.json` (compact frozen JSON) | `f740323b08f2924af039f9b1ac36cd36f4a71d34f0911a78131d31759b97305a` | `evidence/provenance/step9d-common-policy.compact.json` (recovered from `~/.cache/harbor/step9d-config/common-policy.json`) |
 | Step 9D tuning policy pre-`gpt-6.2-sol:low` calibration (compact JSON) | `6f9f6cd4274bed9679629d8f6581a3680f11cf7f0211329137fd1b9505f861be` | `evidence/provenance/step9d-tuning-pre-low.compact.json` (recovered from `benchmark-tuning-policy.json` minus the later `gpt-6.2-sol:low` entry) |
 | Adaptive experiment `benchmark-tuning-policy.json` (compact JSON) | `314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8` | `evidence/provenance/adaptive-tuning-policy.compact.json` (`benchmark-tuning-policy.json` raw SHA-256 `32257e7881f657a033a409a2c293d12a417c6d66c4299f9977ce46511098734c`, commit `75c20b5`) |
 | `adaptive_interval_merge` manifest | `4a8b6370656dfc8e9d5c481bbefab024021ecf00cf133870ca27e536da537296` | `harbor_adaptive_experiment/manifests/adaptive_interval_merge.json` (commit `2fe0c56`) |
 | `adaptive_interval_merge` normalized `task.toml` | `4aae0202924ab5364355938f123b2319d51ff687f5f2c2df2be0e0ad8253d256` | `normalize_task_config(harbor_adaptive_experiment/tasks/adaptive_interval_merge/task.toml, ...)` |
-| `spulec__freezegun-582` manifest | `15e76eb177ba4a66e9e5b23dabf7eceeb97d621ffb67e2e46f2206262f71a0e5` | Host cache `/home/daniel/.cache/harbor/step9d-config/manifests/spulec__freezegun-582.json` |
-| `spulec__freezegun-582` normalized `task.toml` | `81f7d5d1c85636544168f7d88ba774c7e8c83af4b661449e99d36938e94702f6` | `normalize_task_config(/home/daniel/.cache/harbor/step9d-tasks/spulec__freezegun-582/task.toml, ...)` |
+| `spulec__freezegun-582` manifest | `15e76eb177ba4a66e9e5b23dabf7eceeb97d621ffb67e2e46f2206262f71a0e5` | Host cache `~/.cache/harbor/step9d-config/manifests/spulec__freezegun-582.json` |
+| `spulec__freezegun-582` normalized `task.toml` | `81f7d5d1c85636544168f7d88ba774c7e8c83af4b661449e99d36938e94702f6` | `normalize_task_config(~/.cache/harbor/step9d-tasks/spulec__freezegun-582/task.toml, ...)` |
 
 ## Historical Runs Mapped to Code Revisions & Explicitly Unavailable Metadata
 

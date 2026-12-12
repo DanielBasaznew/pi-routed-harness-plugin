@@ -109,9 +109,20 @@ One attempt per task (`maxTurns: 24`, `deadlineMs: 600000`, `maxRetries: 0`, `NO
 
 **The total is lower partly because one task was cut short.** The router's own latency rule stopped `fusesoc` after two calls, before any edit. Its $0.00964 is unfinished work, not a saving.
 
-| Passed | Reference cost | Cost / passed task (uncached + cached + output) | Uncached / cached / output tokens | Cache hit rate | Median call latency | Agent wall (mean) | Trial wall (mean) | Switches / effort changes | Accounting complete |
-|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 1/5 (20%) | $0.60195 | $0.60195 ($0.32330 + $0.12190 + $0.15674) | 246,488 / 1,450,166 / 26,843 | 85.47% | 4,434.5 ms | 790.23 s (158.05 s) | 1,294.38 s (258.88 s) | 1 / 4 | 5/5 |
+**What changed since `76a1475`, and why** (details in [REMEDIATION.md](REMEDIATION.md)):
+
+| Change | Why |
+|---|---|
+| Request pacing and up to two bounded retries | Every original B run stopped on a Gemini rate limit |
+| Scope is checked from the workspace before the first call | Unknown scope sent every original Best task to Sol, and Gemini could not take over afterwards |
+| First failed repair goes to medium effort, not high | High effort added cost on `pyinfra` and `ytmusicapi` |
+| Cost estimates learn cache use, prompt size and output; an output cap limits each call | Estimates ran high, and budget checks assumed a full context window |
+| Delegation prices the parent's own extra work and obeys the same limits | It claimed savings that were not there |
+| Private empty home directory in the test sandbox | `hermes-webui` could not start its tests |
+
+| Configuration | Passed | Reference cost | Cost / passed task (uncached + cached + output) | Uncached / cached / output tokens | Cache hit rate | Median call latency | Agent wall (mean) | Trial wall (mean) | Switches / effort changes | Accounting complete |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| **Best, after fix**: `weighted` + `benchmark-practice-policy.json` | 1/5 (20%) | $0.60195 | $0.60195 ($0.32330 + $0.12190 + $0.15674) | 246,488 / 1,450,166 / 26,843 | 85.47% | 4,434.5 ms | 790.23 s (158.05 s) | 1,294.38 s (258.88 s) | 1 / 4 | 5/5 |
 
 Trial wall is Harbor's own timing, as in the tables above. Including launcher start and stop, the five runs took 1,398.3 s. No provider bill was observed (`actualBillingUsd: null`).
 

@@ -49,7 +49,7 @@ Pi loads it with `--extension src/index.ts`. Run one configuration (`A`, `B` or 
   --jobs-dir <new directory> --execute
 ```
 
-Original `76a1475` evaluation recovered artifacts (`benchmark-tuning-policy.json`, `0.3.0`) are preserved in [evidence/official-76a1475/](evidence/official-76a1475/README.md); sanitized `76a1475` reproduction outputs (`15` trials) are in [runs/](runs/README.md) and [traces/](traces/README.md). The later, separately labelled "Best, after fix" evaluation (tag `best-after-fix-impl`, policy 0.4.0) is in [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`, with its protocol in [REMEDIATION.md](REMEDIATION.md). `scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; third-party code is limited to the packages in `package-lock.json`.
+Original `76a1475` evaluation recovered artifacts (`benchmark-tuning-policy.json`, `0.3.0`) are preserved in [evidence/official-76a1475/](evidence/official-76a1475/README.md); sanitized `76a1475` reproduction outputs (`15` trials) are in [runs/](runs/README.md) and [traces/](traces/README.md). The later, separately labelled "Best, after fix" evaluation (tag `best-after-fix-impl`, policy 0.4.0) is in [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`, with its protocol in [REMEDIATION.md](REMEDIATION.md). `scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; Pi is an npm dependency and its source is not copied here. Third-party code is limited to the packages in `package-lock.json` and one adapted file: `harbor_coding_smoke/environment/seccomp.json` is Docker's default seccomp profile from [Moby](https://github.com/moby/moby) (Apache-2.0, [license](harbor_coding_smoke/seccomp.LICENSE)) with nine added rules. Everything else is this project's own code.
 
 ## Step 2 integration probe
 
@@ -133,7 +133,7 @@ The local, no-network smoke passed through Harbor 0.28.0 and Pi 1.8.0. It verifi
 
 ## Step 8 hosted Harbor practice
 
-The repository-owned CommonJS repair passed with reward 1.0, verified sandbox execution, and exported accounting for three GPT-6.2 Sol dispatches. The settled $0.004426 is a reference estimate. Benchmark readiness still depends on repository-scale confined tools, comparable A/B/Best entry points, and paid-price evidence. [Trial evidence](evidence/integration-probe/README.md#step-8d-hosted-harbor-practice) · [Step 9 prerequisites](HANDOVER.md#before-step-9)
+The repository-owned CommonJS repair passed with reward 1.0, verified sandbox execution, and exported accounting for three GPT-6.2 Sol dispatches. The settled $0.004426 is a reference estimate. [Trial evidence](evidence/integration-probe/README.md#step-8d-hosted-harbor-practice)
 
 ## Local coding-task mode
 
