@@ -77,7 +77,7 @@ Use `component.observations` for changing component evidence and `kb.doc` for th
 
 ## Observability candidate
 
-The saved world and its original package are preserved. The local [1.1.0 candidate](next/world.yaml) uses the stored world ID and adds one `builtin/audit_log@1` unit with the documented `audit.log` evidence view. It gives AI Platform a place to inspect recorded simulator operations alongside the existing cost and rollout telemetry. The audit unit has no invented ports, does not consume provider usage streams, and produced no headless observation rows in these runs. The original telemetry continues to come from the composed components.
+The saved world and its original package are preserved. The local [1.1.0 candidate](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/interim/world/next/world.yaml) uses the stored world ID and adds one `builtin/audit_log@1` unit with the documented `audit.log` evidence view. It gives AI Platform a place to inspect recorded simulator operations alongside the existing cost and rollout telemetry. The audit unit has no invented ports, does not consume provider usage streams, and produced no headless observation rows in these runs. The original telemetry continues to come from the composed components.
 
 The live registry graph classifies both usage meters and the deployment controller as `kind: component` even though their interfaces expose dashboards, logs and metrics. The project reported an observability checklist failure on that graph. Its matching implementation is not exposed by this connection. Whether the project accepts the native audit kind requires an assignment-side check.
 

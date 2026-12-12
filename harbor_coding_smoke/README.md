@@ -28,16 +28,4 @@ The coding Compose service drops Docker's default capabilities and retains only 
 
 Bubblewrap still creates the user, mount, PID, network, IPC, UTS and cgroup namespaces. Docker keeps `unshare` blocked and Bubblewrap asserts this at startup. After mounting the existing allowlisted snapshot and Node runtime, Bubblewrap installs a second seccomp filter that blocks namespace creation and the added mount operations for the test and its descendants. This avoids writing Docker's read-only `/proc/sys` to implement `--disable-userns`. The existing non-Harbor launcher continues to use that Bubblewrap option.
 
-## Bounded hosted practice
-
-From the repository root in a private Bash terminal, run:
-
-```bash
-python3 -B scripts/hosted-coding-practice.py
-```
-
-The launcher reads the existing OpenAI Codex OAuth login from Pi's private `auth.json` and uses the existing Gemini key from the terminal or Pi config, with a hidden prompt if needed. It stages only the two provider credentials in tmpfs and passes Harbor the file path. Use accounts already authorized for the practice run. The launcher leaves their billing settings alone.
-
-The weighted router allows Gemini 3.5 Flash-Lite and GPT-6.2 Sol. It preserves the sensitive-work floor for unknown scope, so the trial may use GPT-6.2 Sol throughout. Only the agent phase can reach the two pinned HTTPS hosts. Bubblewrap tests and the verifier retain their network isolation. The limit is four dispatches over 60 seconds, with a $7.40 reference-estimate ceiling and a 20-second routing latency target. Rates and the same-effort latency samples come from the [Step 7C reference probe](../evidence/integration-probe/step-7c.md). The reference ceiling bounds dispatch against modeled cost and does not establish actual charges.
-
-The command launches one trial and verifies the exported trajectory, trace, and journal before printing the dispatches, decisions, tokens, observed latency and settled reference estimate. Actual billing remains unknown.
+The bounded hosted practice launcher and its guide are in [commit `80c0806`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/harbor_coding_smoke/README.md#bounded-hosted-practice). `environment/seccomp.json` has the same content as there, without whitespace.

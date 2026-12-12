@@ -11,15 +11,24 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const adaptive = ["harbor_adaptive_experiment", "adaptive_interval_merge"];
-const delegating = ["harbor_delegate_experiment", "autonomous_worker_summary"];
+// The delegation cases use the same task with a request that starts on Sol and three long notes worth summarizing.
+const notes = ["lease_protocol", "retry_policy", "failover_runbook"].map((name) => `docs/${name}.md`);
+const delegating = {
+  instruction: "Fix the cross-module race condition in app/planner.mjs. Use the notes in docs/ for the rules.",
+  files: Object.fromEntries([["SUMMARY.md", "TODO\n"], ...notes.map((path) => [path,
+    `# ${path}\nERR_SPLIT_BRAIN_QUORUM: refuse the write.\n${"A worker renews its lease before it expires and drains its queue. ".repeat(45)}\n`])]),
+};
 
-function rehearse(t, mode, extraEnv = {}, extensions = [], [experiment, name] = adaptive, adjustPolicy = (policy) => policy) {
+function rehearse(t, mode, extraEnv = {}, extensions = [], extra = {}, adjustPolicy = (policy) => policy) {
+  const [experiment, name] = adaptive;
   const task = join(repo, experiment, "tasks", name);
   const dir = mkdtempSync(join(tmpdir(), "rehearsal-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [work, agent] = [join(dir, "work"), join(dir, "agent")];
   cpSync(join(task, "environment"), work, { recursive: true });
   rmSync(join(work, "Dockerfile"));
+  mkdirSync(join(work, "docs"), { recursive: true });
+  for (const [path, text] of Object.entries(extra.files ?? {})) writeFileSync(join(work, path), text);
   const policyPath = join(dir, "policy.json");
   writeFileSync(policyPath, JSON.stringify(adjustPolicy(JSON.parse(readFileSync(join(repo, "benchmark-practice-smoke-policy.json"), "utf8")))));
   mkdirSync(agent);
@@ -32,6 +41,7 @@ function rehearse(t, mode, extraEnv = {}, extensions = [], [experiment, name] = 
   }), { mode: 0o600 });
   const manifest = JSON.parse(readFileSync(join(repo, experiment, "manifests", `${name}.json`), "utf8"));
   delete manifest.workdir;
+  if (extra.files) manifest.read = [...manifest.read, ...Object.keys(extra.files)];
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   const [trace, sentLog] = [join(dir, "trace.jsonl"), join(dir, "sent.jsonl")];
   writeFileSync(sentLog, "");
@@ -42,7 +52,7 @@ function rehearse(t, mode, extraEnv = {}, extensions = [], [experiment, name] = 
     "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
     "--tools", "task_read,task_read_many,task_edit,task_test,task_test_output,task_list,task_search,task_patch,task_delegate",
     "--model", "routed-harness/coding", ...extensions.flatMap((path) => ["--extension", path]), "--extension", join(repo, "src/index.ts"),
-    "--", readFileSync(join(task, "instruction.md"), "utf8"),
+    "--", extra.instruction ?? readFileSync(join(task, "instruction.md"), "utf8"),
   ], { cwd: work, encoding: "utf8", timeout: 60_000, env: {
     HOME: dir, PATH: "/usr/bin:/bin", OFFLINE_STUB_LOG: sentLog,
     ROUTED_HARNESS_MODE: "coding", ROUTED_HARNESS_ENGINE: "weighted", ROUTED_HARNESS_BENCHMARK_MODE: mode,
@@ -127,7 +137,7 @@ test("offline rehearsal (overload): retries stay bounded", (t) => {
 test("offline rehearsal (overload): held amounts use up the ceiling, so retries stop when it would be exceeded", (t) => {
   const probe = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "1" }).records.find((record) => record.type === "call");
   const bound = probe.reconciliation.boundUsd;
-  const { sent, records } = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "99" }, [], adaptive,
+  const { sent, records } = rehearse(t, "Best", { OFFLINE_STUB_GEMINI_503: "99" }, [], {},
     (policy) => ({ ...policy, referenceCostCeilingUsd: bound * 1.5 }));
   assert.equal(sent.length, 1, "the second attempt does not fit beside the held first one");
   assert.ok(records.some((record) => record.type === "route_blocked" && JSON.stringify(record).includes("budget_exceeded")));
@@ -135,7 +145,7 @@ test("offline rehearsal (overload): held amounts use up the ceiling, so retries 
 
 // ---- Delegation lifecycle through real Pi: a scripted GPT parent calls task_delegate, the child goes to Gemini. ----
 const delegateArgs = (over = {}) => JSON.stringify({ reason: "summarize the operational docs", instructions: "Summarize the invariants and error codes.",
-  context: "", filePaths: ["docs/lease_protocol.md", "docs/retry_policy.md", "docs/failover_runbook.md"], maxOutputTokens: 256, timeoutMs: 15000, ...over });
+  context: "", filePaths: notes, maxOutputTokens: 256, timeoutMs: 15000, ...over });
 const delegation = (t, mode, env = {}, adjust) => {
   const { run, sent, records } = rehearse(t, mode, { OFFLINE_STUB_DELEGATIONS: "1", OFFLINE_STUB_DELEGATE_ARGS: delegateArgs(), ...env }, [], delegating, adjust);
   return { run, sent, records, subtasks: records.filter((record) => record.type === "subtask"),

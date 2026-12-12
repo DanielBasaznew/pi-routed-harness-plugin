@@ -32,7 +32,13 @@ Model routing plugin for the Pi coding agent (`@earendil-works/pi-coding-agent`)
 Install the plugin with the pinned Pi version (Node.js 22.20.0):
 
 ```sh
-npm ci
+npm install
+```
+
+Versions are pinned exactly in `package.json`. For the original locked tree, run this first and then `npm ci`:
+
+```sh
+git show 80c0806a3301aa628f87e4b599c6995cf07012e5:package-lock.json > package-lock.json
 ```
 
 Evaluations also need Linux, Docker, Bubblewrap and the pinned Harbor version:
@@ -49,101 +55,27 @@ Pi loads it with `--extension src/index.ts`. Run one configuration (`A`, `B` or 
   --jobs-dir <new directory> --execute
 ```
 
-Original `76a1475` evaluation recovered artifacts (`benchmark-tuning-policy.json`, `0.3.0`) are preserved in [evidence/official-76a1475/](evidence/official-76a1475/README.md); sanitized `76a1475` reproduction outputs (`15` trials) are in [runs/](runs/README.md) and [traces/](traces/README.md). The later, separately labelled "Best, after fix" evaluation (tag `best-after-fix-impl`, policy 0.4.0) is in [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`, with its protocol in [REMEDIATION.md](REMEDIATION.md). `scripts/monitored-smoke.py` runs one task with live stop conditions, and `scripts/collect-official.py` turns those outputs into `runs/`, `traces/` and `RESULTS.md` ([guide](PRACTICE.md)). This repository contains no forked router code; Pi is an npm dependency and its source is not copied here. Third-party code is limited to the packages in `package-lock.json` and one adapted file: `harbor_coding_smoke/environment/seccomp.json` is Docker's default seccomp profile from [Moby](https://github.com/moby/moby) (Apache-2.0, [license](harbor_coding_smoke/seccomp.LICENSE)) with nine added rules. Everything else is this project's own code.
+Evidence:
+- [evidence/official-76a1475/](evidence/official-76a1475/README.md): what survives of the original evaluation
+- [runs/](runs/README.md) and [traces/](traces/README.md): the reproduction (15 trials) and the separate "Best, after fix" evaluation (tag `best-after-fix-impl`, policy 0.4.0, [protocol](REMEDIATION.md)), as compact copies
+- [Commit `80c0806`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/tree/80c0806a3301aa628f87e4b599c6995cf07012e5): the full originals, longer tests and one-off runners. `python3 scripts/compact-evidence.py --check` compares the copies with it
 
-## Step 2 integration probe
+Run the tests with `npm test` and `.venv/bin/python -m unittest discover -s tests -p "*_test.py"`.
 
-Run the following inside a dedicated container with the checkout and Node.js 22.20.0. Make two physical models available through Pi's normal provider authentication and pass only their model IDs to the extension. Use a fresh trace path for each run.
+This repository contains no forked router code; Pi is an npm dependency and its source is not copied here. Third-party code is limited to the npm packages in `package.json` and one adapted file: `harbor_coding_smoke/environment/seccomp.json` is Docker's default seccomp profile from [Moby](https://github.com/moby/moby) (Apache-2.0, [license](harbor_coding_smoke/seccomp.LICENSE)) with nine added rules. Everything else is this project's own code.
 
-```sh
-npm ci
-export ROUTED_HARNESS_MODEL_A='provider-a/model-a'
-export ROUTED_HARNESS_MODEL_B='provider-b/model-b'
-export ROUTED_HARNESS_TRACE="$PWD/traces/probe.jsonl"
+## Commands and modes
 
-./node_modules/.bin/pi --no-extensions --extension ./src/index.ts \
-  --list-models
-./node_modules/.bin/pi --no-extensions --extension ./src/index.ts \
-  --model routed-harness/probe --no-session --print --mode json \
-  'Use the read tool to read README.md exactly once. After the tool returns, report the first heading.'
-```
+- `/route` explains the last decision. `/route off` pins the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. The receipt at the end of a task gives the model mix, cost, cache hit rate and the pinned-A estimate.
+- `/delegate {...}` plans one fresh-context subtask from a JSON specification. The child gets no tools and no parent messages. See [DESIGN.md](DESIGN.md).
+- `ROUTED_HARNESS_ENGINE` selects `rules`, `weighted` or `jev`. `ROUTED_HARNESS_POLICY`, `ROUTED_HARNESS_TRACE` and `ROUTED_HARNESS_LEDGER_DIR` name the policy file, the trace and the journal directory.
+- Routing is off by default. The shipped [policy.json](policy.json) has no prices, so it never dispatches actively.
 
-The temporary rule sends each new user request to A and sends a continuation after a tool result to B. Retries reuse the failed model when Pi identifies it. The eventual routing policy is a separate step.
+Step-by-step guides for the live two-model probe, the hosted checks and the local launcher, with their scripts, are in the [full README](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/README.md#step-2-integration-probe). Their results are in [evidence/integration-probe](evidence/integration-probe/README.md) and [harbor_smoke](harbor_smoke/README.md).
 
-The JSONL trace contains a load marker and a record for each observed assistant call. Compare `selected` with `dispatched`, then confirm that the continuation records A as `previous` and B as `dispatched`. Usage and cache tokens are Pi-normalized provider telemetry. Latency uses Pi's response duration when available, with a labeled route-to-message fallback. Direct routes such as compaction and calls that settle without a matching response have separate records for the decision only.
+## Task manifests
 
-Run the automated probe tests with `npm test`.
-
-### Reproduce the live Codex probe
-
-With Docker running, a local `ubuntu:latest` image, Pi authenticated for OpenAI Codex, and the locked Node dependencies installed, run:
-
-```sh
-bash scripts/live-probe.sh
-```
-
-The script checks authenticated model availability, runs one read-only task, and verifies that A and B dispatched in order. It retains the structured trace in a private temporary directory. Raw Pi output and the scoped Codex auth entry remain in the container's temporary filesystem. Override the defaults with `ROUTED_HARNESS_MODEL_A` and `ROUTED_HARNESS_MODEL_B` as needed. [Original live integration evidence](evidence/integration-probe/README.md)
-
-## Step 3 routing engines
-
-Set `ROUTED_HARNESS_ENGINE=rules` or `ROUTED_HARNESS_ENGINE=weighted` to attach an advisory recommendation to each probe call. For example:
-
-```sh
-ROUTED_HARNESS_ENGINE=weighted bash scripts/live-probe.sh
-```
-
-- `rules` checks unresolved test-command or repeated tool failures first, then complex scope, recovery and continuity. With insufficient evidence at entry, it recommends frontier with low confidence.
-- `weighted` adds points for complexity, open failures, repeated failures, and frontier continuity, and subtracts points for verified test-command recovery. A score of 3 or higher recommends frontier.
-- Both engines return an engine ID, tier, requested effort, reason, summarized evidence, and heuristic confidence. Evidence comes from the current user turn in Pi's projected transcript. Recognized standalone test commands use Pi's tool error flag. A successful rerun of the same invocation provides a recovery signal. Compound or unmatched calls contribute general tool evidence when their results indicate failure.
-
-The probe maps A to the illustrative frontier tier and B to economy for recommendation evidence. These labels carry no pricing claim. Both engines send their recommendations to the same [shadow policy gate](POLICY.md) and still exercise the original A-to-B probe. Omitting `ROUTED_HARNESS_ENGINE` runs the original probe without recommendations or policy decisions.
-
-The probe trace also records task IDs, scope observations, stay and proposed estimates, latency estimates, and budget reconciliation. The default policy intentionally has no approved models or provider rate cards. Unknown costs appear as null. See [POLICY.md](POLICY.md) for rate-card inputs and enforcement rules.
-
-## Step 6 fresh-context delegation
-
-In an idle Pi extension session, use `/delegate` to evaluate a JSON subtask specification:
-
-```text
-/delegate {"reason":"summarize a note","instructions":"Return a one-sentence summary.","context":"","files":[{"path":"docs/note.md","content":"Example note text."}],"maxOutputTokens":128,"timeoutMs":5000}
-```
-
-Select `rules` or `weighted` before starting Pi. The command traces a fresh-context plan and its policy decision. Hosted child dispatch is disabled. File entries are caller-supplied snapshots of approved content. The child has zero tools and receives only the explicit spec. The command does not insert child text or snapshot content into the parent conversation. See [DESIGN.md](DESIGN.md) for the execution and accounting boundaries.
-
-The Docker probe writes private task journals alongside its sanitized trace. In other Pi sessions, set `ROUTED_HARNESS_LEDGER_DIR` to an existing private directory to enable journaling. A journal with unsettled activity or unknown charges is incomplete. Intelligent routing is off by default.
-
-## Step 7B opt-in routing
-
-The Docker script accepts either engine, and transfers Codex OAuth plus the optional `GEMINI_API_KEY` over stdin into container tmpfs. A Gemini key must already be present in the private launch environment. The shipped policy deliberately blocks active dispatch until a separate operator policy provides verified endpoint USD rates, a task ceiling, a latency target and observed baselines for the applicable model and effort.
-
-```sh
-ROUTED_HARNESS_MODE=active ROUTED_HARNESS_ENGINE=weighted \
-  ROUTED_HARNESS_POLICY=/path/to/verified-policy.json bash scripts/live-probe.sh
-```
-
-Use `/route` in Pi to inspect the last decision and `/route off` to pin the authenticated frontier model, or the allowlisted model named by `ROUTED_HARNESS_PIN`. The trace includes a task receipt with the model mix, cache hit rate and accounting status. The pinned-A estimate is a cold-cache counterfactual on observed turns and can be absent when a usable rate card is missing. The fixed probe and shadow mode remain available for regression checks.
-
-## Step 7C hosted verification
-
-The opt-in reference-cost probe passed with the weighted engine. Pi dispatched Gemini at low effort, blocked a protected sentinel read, and switched to Sol at medium effort under the shared policy. The receipt reconciled both calls at published reference prices. [Verification notes](evidence/integration-probe/step-7c.md) · [Sanitized trace](evidence/integration-probe/step-7c-live.jsonl)
-
-## Harbor synthetic integration
-
-The local, no-network smoke passed through Harbor 0.28.0 and Pi 1.8.0. It verifies extension loading, the protected-scope override, and host artifact export with in-process fixture providers. [Reproduction command and evidence](harbor_smoke/README.md)
-
-## Step 8 hosted Harbor practice
-
-The repository-owned CommonJS repair passed with reward 1.0, verified sandbox execution, and exported accounting for three GPT-6.2 Sol dispatches. The settled $0.004426 is a reference estimate. [Trial evidence](evidence/integration-probe/README.md#step-8d-hosted-harbor-practice)
-
-## Local coding-task mode
-
-Run a single task with the locked Pi installation and Linux Bubblewrap at `/usr/bin/bwrap`. The launcher uses an ephemeral Pi configuration, an empty credential environment, and the local `routed-harness/coding` virtual model. Project discovery, MCP, and shell tools are disabled.
-
-```bash
-node scripts/local-coding-task.mjs WORKSPACE MANIFEST POLICY NEW_ARTIFACT_DIR LOCAL_PROVIDER "Task instruction"
-```
-
-The operator supplies a trusted local provider extension using the `routed-harness-local-coding` API identifier, a routing policy with a positive task cost ceiling and bounded rates, and a manifest such as:
+Each coding task has an operator-written manifest. Paths are exact and relative to the workspace:
 
 ```json
 {
@@ -155,15 +87,7 @@ The operator supplies a trusted local provider extension using the `routed-harne
 }
 ```
 
-Paths are exact and relative to the workspace. Include each test dependency in `read`, and keep credentials, independent verifier files, provider code, policy, manifest, and artifacts outside the workspace. The operator controls the workspace and its parent directories for the run. Task edits target allowlisted regular files. Each named test runs with Node in a new filesystem and network namespace with only its read-only allowlisted snapshot and the Node runtime mounted. If Bubblewrap cannot start the sandbox, the test fails closed.
-
-Every dispatch, including a retry, counts against the turn limit and passes the shared routing policy. Unknown scope receives the sensitive-work floor. The deadline bounds tools and aborts the agent operation. The launcher exports `trace.jsonl` and `ledger/` to the new artifact directory. The reference probe retains its README-only tools and two-call limit.
-
-Run the repository-owned synthetic smoke on a host that permits Bubblewrap user and network namespaces:
-
-```bash
-ROUTED_HARNESS_VERIFY_SANDBOX=1 node --test tests/coding-task.test.mjs
-```
+Keep credentials, verifier files, policy and artifacts outside the workspace. Named tests run in Bubblewrap with a read-only snapshot and no network; if the sandbox cannot start, the test fails. Every dispatch, including a retry, counts against the turn limit.
 
 ### Repository tools and test runtimes
 

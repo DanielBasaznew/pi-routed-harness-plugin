@@ -4,8 +4,8 @@
 > **Provenance & Evidence Status (Original Evaluation at `76a1475`):**
 > All `15` held-out trials (`A`, `B`, `Best` × `5` tasks in [HELDOUT.md](HELDOUT.md)) ran on **2026-12-12 (`03:13–04:05+03:00`)** against frozen commit [`76a147565ab256bbd15021b68b71b6c1a77cfda3`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/76a147565ab256bbd15021b68b71b6c1a77cfda3) and frozen policy [benchmark-tuning-policy.json](benchmark-tuning-policy.json) (`policySha256`: `314e3ef2cffd7955bf58b2ce4b67553403211c52529e702dd5289a01c7249bd8`, `runtimeSha256`: `06571172d968f4dcf08347b74b6d743ae65f46a205a7f47da87a5234a04adaec`).
 > The raw `/tmp/heldout-run-{A,B,Best}/` trial directories were cleared when WSL restarted before export. What survives durably in the repository is:
-> - **Original verbatim files & live inspection outputs:** `benchmark-plan-{A,B,Best}.json` and `15` verbatim live inspection logs captured at `04:08–04:12+03:00` before `/tmp` loss under [evidence/official-76a1475/recovered/MANIFEST.md](evidence/official-76a1475/recovered/MANIFEST.md).
-> - **Derived structured record:** [evidence/official-76a1475/metrics.json](evidence/official-76a1475/metrics.json) and [evidence/official-76a1475/README.md](evidence/official-76a1475/README.md).
+> - **Original verbatim files & live inspection outputs:** `benchmark-plan-{A,B,Best}.json` and `15` verbatim live inspection logs captured at `04:08–04:12+03:00` before `/tmp` loss. [MANIFEST.md](evidence/official-76a1475/recovered/MANIFEST.md) lists them: the summary and reconciliation logs are here, the longer ones in commit `80c0806`.
+> - **Per-task figures:** [step-3333](evidence/official-76a1475/recovered/step-3333-summary-and-provenance.txt), explained in [evidence/official-76a1475/README.md](evidence/official-76a1475/README.md).
 > - **Permanently unavailable raw artifacts:** Full Harbor `result.json` files, full `agent/trajectory.json` / `pi.txt` transcripts, full raw `trace.jsonl` files, and `ledger/*.jsonl` journals. Nothing missing has been reconstructed or fabricated. `runs/` and `traces/` hold only the two later evaluations: the reproduction and "Best, after fix".
 > - **Cost basis:** **`actualBillingUsd` is `null` across all `15` trials.** All USD figures below are **published reference estimates** (`tokens × published rate cards`), not verified provider billing. GPT-6.2 Sol ran under OpenAI Codex OAuth subscription credentials; Gemini 3.5 Flash-Lite ran on Google AI Studio Free Tier.
 
@@ -66,7 +66,7 @@ One attempt per task (`maxTurns: 24`, `deadlineMs: 600000`, `maxRetries: 0`, `NO
 
 > [!NOTE]
 > **Separate Post-Loss Reproduction of Exact Frozen Commit `76a1475`:**
-> Executed on **2026-12-12 (`12:01–13:00+03:00`)** in an isolated detached worktree at [`76a147565ab256bbd15021b68b71b6c1a77cfda3`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/76a147565ab256bbd15021b68b71b6c1a77cfda3) with unchanged `benchmark-tuning-policy.json` (`policySha256: 314e3ef2...`, `runtimeSha256: 06571172...`). Sanitized artifacts reside in [runs/](runs/README.md) and [traces/](traces/README.md), reconciliation metrics in [runs/repro-vs-original-comparison.json](runs/repro-vs-original-comparison.json), and private verified archives/backups outside the repo. `actualBillingUsd` is `null` throughout.
+> Executed on **2026-12-12 (`12:01–13:00+03:00`)** in an isolated detached worktree at [`76a147565ab256bbd15021b68b71b6c1a77cfda3`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/76a147565ab256bbd15021b68b71b6c1a77cfda3) with unchanged `benchmark-tuning-policy.json` (`policySha256: 314e3ef2...`, `runtimeSha256: 06571172...`). Sanitized artifacts reside in [runs/](runs/README.md) and [traces/](traces/README.md), reconciliation metrics in [runs/repro-vs-original-comparison.json](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/runs/repro-vs-original-comparison.json), and private verified archives/backups outside the repo. `actualBillingUsd` is `null` throughout.
 
 ### Aggregate Results (`reproduction_76a1475`)
 
@@ -103,7 +103,7 @@ One attempt per task (`maxTurns: 24`, `deadlineMs: 600000`, `maxRetries: 0`, `NO
 ## Best, after fix
 
 > [!NOTE]
-> **A separate, later evaluation of improved code.** The author reports that the Lead Tutor authorized it under this label. It ran on 2026-12-12 at commit [`cf3859d`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/cf3859d78dd954e17fd5f91e03c7194d18af2e85) (tag `best-after-fix-impl`) with [benchmark-practice-policy.json](benchmark-practice-policy.json) 0.4.0 (SHA-256 `688c33bd…aa076e`). Best only, one attempt per task. Evidence: [runs/best-after-fix/](runs/best-after-fix/outcomes.json) and `traces/best-after-fix/`.
+> **A separate, later evaluation of improved code.** The author reports that the Lead Tutor authorized it under this label. It ran on 2026-12-12 at commit [`cf3859d`](https://github.com/DanielBasaznew/pi-routed-harness-plugin/commit/cf3859d78dd954e17fd5f91e03c7194d18af2e85) (tag `best-after-fix-impl`) with [benchmark-practice-policy.json](benchmark-practice-policy.json) 0.4.0 (SHA-256 `688c33bd…aa076e`). Best only, one attempt per task. Evidence: [runs/best-after-fix/](runs/README.md) and `traces/best-after-fix/`.
 >
 > **It is not a controlled comparison.** Code, policy version, pacing, retries, output cap, scope detection and sandbox all changed, the changes were made knowing the results above, and A and B were not rerun. It does not replace the original results, on which [CLAIMS.md](CLAIMS.md) and [MEMO.md](MEMO.md) rest.
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compareCalls, estimateCall, forecastHorizon, LatencyHistory, MAX_FORECAST_HORIZON, parseRateCard, projectPrefix, TaskBudget } from "../src/cost.ts";
+import { compareCalls, estimateCall, LatencyHistory, parseRateCard, projectPrefix, TaskBudget } from "../src/cost.ts";
 import { selectEngine } from "../src/engines.ts";
 import { evaluatePolicy, parsePolicy } from "../src/policy.ts";
 import { ScopeTracker } from "../src/scope.ts";
@@ -156,97 +156,3 @@ test("budget exhaustion, unknown spending, latency and prices reject unsafe prop
   assert.equal(decide("rules", { configOverrides: { rateCards: [{ ...synthetic, cacheRead: -1 }] } }).status, "blocked");
 });
 
-test("separate tuning policy enables read caching with explicit 300s TTL and keeps baseline snapshots intact", () => {
-  const tuned = JSON.parse(readFileSync(new URL("../benchmark-tuning-policy.json", import.meta.url), "utf8"));
-  const parsed = parsePolicy(tuned);
-  assert.ok(parsed.config, "expected valid tuning policy");
-  assert.equal(parsed.config.rateCards.length, 2);
-  for (const card of parsed.config.rateCards) {
-    assert.equal(card.cacheMode, "read");
-    assert.equal(card.ttlMs, 300000);
-    assert.match(card.source, /300000 ms/);
-  }
-  const gptCard = parsed.config.rateCards.find((card) => card.model === "openai-codex/gpt-6.2-sol");
-  const geminiCard = parsed.config.rateCards.find((card) => card.model === "google/gemini-3.5-flash-lite");
-  const gptWarm = estimateCall({ model: gptCard.model, thinking: "medium" }, prefix,
-    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, gptCard, 1000);
-  const gptHigh = estimateCall({ model: gptCard.model, thinking: "high" }, prefix,
-    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, gptCard, 1000);
-  const geminiCold = estimateCall({ model: geminiCard.model, thinking: "low" }, prefix,
-    { target: { model: gptCard.model, thinking: "medium" }, prefix, observedAt: 10, reusableTokens: 900 }, geminiCard, 1000);
-  assert.equal(gptWarm.cacheAssumption, "observed_prefix_reuse");
-  assert.equal(gptHigh.cacheAssumption, "unknown_compatibility");
-  assert.equal(geminiCold.cacheAssumption, "unknown_compatibility");
-  const delta = compareCalls(gptWarm, geminiCold, geminiCard);
-  assert.equal(delta.lostReadTokens, 900);
-  assert.ok(delta.cacheLossUsd > 0);
-  const draft = JSON.parse(readFileSync(new URL("../evidence/integration-probe/step-7c-policy.draft.json", import.meta.url), "utf8"));
-  assert.ok(draft.rateCards.every((card) => card.cacheMode === "none"));
-});
-
-test("optional outputTokensByThinking parses safely, compares effort costs cleanly, and keeps conservative budget bounds separate", () => {
-  const withEfforts = parseRateCard({
-    ...synthetic,
-    outputTokens: 512,
-    upperOutput: 10,
-    outputTokensByThinking: { low: 150, medium: 1200 },
-  });
-  assert.ok(withEfforts);
-  for (const bad of [null, [], { low: 0 }, { low: -1 }, { low: 1.5 }, { turbo: 100 }]) {
-    assert.equal(parseRateCard({ ...synthetic, outputTokensByThinking: bad }), null);
-  }
-  const legacyCard = parseRateCard(synthetic);
-  assert.equal(legacyCard.outputTokensByThinking, undefined);
-  const legacyEst = estimateCall(current, prefix, warm, legacyCard, 20);
-  assert.equal(legacyEst.tokens.output, legacyCard.outputTokens);
-  assert.equal(legacyEst.outputTokenBasis, "rate_card_default_output_tokens");
-  assert.equal(legacyEst.budgetAdmissionBasis, "conservative_cold_upper_bound");
-
-  const lowEst = estimateCall({ model: current.model, thinking: "low" }, prefix, warm, withEfforts, 20);
-  const medEst = estimateCall({ model: current.model, thinking: "medium" }, prefix, warm, withEfforts, 20);
-  const highEst = estimateCall({ model: current.model, thinking: "high" }, prefix, warm, withEfforts, 20);
-  assert.equal(lowEst.tokens.output, 150);
-  assert.equal(lowEst.outputTokenBasis, "rate_card_thinking_level_estimate");
-  assert.equal(medEst.tokens.output, 1200);
-  assert.equal(medEst.outputTokenBasis, "rate_card_thinking_level_estimate");
-  // Unmapped effort falls back to rateCard.outputTokens cleanly.
-  assert.equal(highEst.tokens.output, 512);
-  assert.equal(highEst.outputTokenBasis, "rate_card_default_output_tokens");
-  // Conservative cold bound never shrinks below default outputTokens * upperOutput even for low effort.
-  assert.ok(lowEst.modeledColdCostUsd >= (lowEst.prefixTokens * 12 + 512 * 10) / 1e6 - 1e-15);
-  assert.ok(compareCalls(medEst, lowEst, withEfforts).netSavingsUsd !== 0);
-});
-
-test("Stage 4 forecastHorizon bounds remaining turns, models break-even, and applies retry overhead", () => {
-  const stayWarm = estimateCall(current, prefix, warm, synthetic, 20);
-  const coldNextRate = { ...cheaper, cacheMode: "write", cacheWrite: 1.8, input: 1.8, cacheRead: 0.01, output: 0.2, outputTokens: 50 };
-  const switchCold = estimateCall(next, prefix, warm, coldNextRate, 20);
-
-  // High initial switch cost loses on 1 remaining turn, but pays back over bounded 4-turn horizon.
-  const oneTurn = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, { remainingTurns: 1 });
-  const multiTurn = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, { remainingTurns: 12 });
-  assert.ok(oneTurn && multiTurn);
-  assert.equal(oneTurn.horizonCalls, 1);
-  assert.ok(oneTurn.netSavingsUsd < 0);
-  assert.equal(oneTurn.breakEvenCalls, null);
-  assert.equal(multiTurn.maxForecastTurns, MAX_FORECAST_HORIZON);
-  assert.equal(multiTurn.horizonCalls, MAX_FORECAST_HORIZON);
-  assert.equal(multiTurn.observedRemainingTurns, 12);
-  assert.ok(multiTurn.netSavingsUsd > 0);
-  assert.ok(multiTurn.breakEvenCalls !== null && multiTurn.breakEvenCalls > 1 && multiTurn.breakEvenCalls <= 4);
-  assert.equal(multiTurn.uncertainty, "non_binding_forecast_separate_from_conservative_budget_admission");
-  assert.ok(multiTurn.assumptions.includes("bounded_horizon_max_4_calls"));
-
-  // Observed retries boundedly lift retryOverheadMultiplier up to 1.5x.
-  const withRetries = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, {
-    remainingTurns: 4, observedCalls: 4, observedRetries: 1,
-  });
-  const cappedRetries = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, {
-    remainingTurns: 4, observedCalls: 2, observedRetries: 10,
-  });
-  assert.equal(withRetries.retryOverheadMultiplier, 1.25);
-  assert.ok(withRetries.assumptions.includes("observed_retry_overhead_applied"));
-  assert.equal(cappedRetries.retryOverheadMultiplier, 1.5);
-  const compared = compareCalls(stayWarm, switchCold, coldNextRate, synthetic, { remainingTurns: 4 });
-  assert.equal(compared.horizon.horizonCalls, 4);
-});

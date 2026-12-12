@@ -1,6 +1,6 @@
 # Step 7C hosted intelligent routing
 
-The confined Pi 1.8.0 hosted probe passed on 2026-12-10 with the weighted engine and policy 0.3.0. Both selected models matched dispatch, and both calls shared one task ID with distinct request IDs. The call records identify active routing even though the load marker retains the original probe label. [Sanitized hosted trace](step-7c-live.jsonl)
+The confined Pi 1.8.0 hosted probe passed on 2026-12-10 with the weighted engine and policy 0.3.0. Both selected models matched dispatch, and both calls shared one task ID with distinct request IDs. The call records identify active routing even though the load marker retains the original probe label. [Sanitized hosted trace](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/evidence/integration-probe/step-7c-live.jsonl)
 
 | Call | Dispatched model | Pi effort | Input | Output | Cache read / write | Response | Reference estimate |
 |---|---|---|---:|---:|---:|---:|---:|
@@ -25,7 +25,7 @@ Public prices verified on 2026-12-10. These are reference schedules, separate fr
 
 Rates are per million tokens unless a storage duration is shown. The OpenAI Standard API row does not apply to the Codex OAuth account. The Gemini project tier has not been verified in this launch environment.
 
-The [separate draft policy](step-7c-policy.draft.json) contains a $7.40 reference ceiling for one request per model. At Pi's catalog limits, GPT-6.2 Sol contributes $6.92 using the long-context 12-hour write rate across 500,000 input tokens and the long-context output rate across 128,000 output tokens. Gemini contributes $0.478413 using the uncached rate across 1,048,576 input tokens and the output rate across 65,536 output tokens. This deliberately overestimates a small README probe under those reference assumptions. The ceiling governs estimated reference cost only. The draft supplies published rates and conservative bounds. Billing rates and measured latency baselines remain unset.
+The [separate draft policy](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/evidence/integration-probe/step-7c-policy.draft.json) contains a $7.40 reference ceiling for one request per model. At Pi's catalog limits, GPT-6.2 Sol contributes $6.92 using the long-context 12-hour write rate across 500,000 input tokens and the long-context output rate across 128,000 output tokens. Gemini contributes $0.478413 using the uncached rate across 1,048,576 input tokens and the output rate across 65,536 output tokens. This deliberately overestimates a small README probe under those reference assumptions. The ceiling governs estimated reference cost only. The draft supplies published rates and conservative bounds. Billing rates and measured latency baselines remain unset.
 
 The initial preflight lacked a Gemini credential. The later private launch used Google API-key access and Codex OAuth. Its operator policy included a 7,000 ms latency target with measured baselines of 1,165 ms for Gemini at low and 3,362 ms for Sol at medium. The repository draft remains fail-closed.
 

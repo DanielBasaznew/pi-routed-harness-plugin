@@ -8,7 +8,7 @@ Failures of this plugin seen in its own runs. The official section comes from a 
 |---|---|---|---|
 | Run stopped after its first call with unknown accounting | Smoke trial 1 (2026-12-12) | The output cap copied the request in a way that destroyed Gemini's cancel signal, and wrote the limit to an unused field | No |
 | First failed repair reported as repeated failure | Smoke trial 2, call 8 | The reproduction run was counted as a repair attempt | No |
-| Classifier timed out and the run was blocked | Jev practice (`evidence/jev-experiment/README.md`) | The timeout left one call with unknown cost, which blocks further spending | No: usage was missing, not misread |
+| Classifier timed out and the run was blocked | [Jev practice](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/evidence/jev-experiment/README.md) | The timeout left one call with unknown cost, which blocks further spending | No: usage was missing, not misread |
 | Routing cost more than the pinned frontier model | Practice trials 03 and 04 | Extra economy calls, then a cold re-read of the conversation after switching | No: the loss was priced before the switch and no compaction occurred |
 
 ## Seen in the first official evaluation (`76a1475`)

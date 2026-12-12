@@ -2,7 +2,7 @@
 
 This repository-owned task is outside SWE-rebench. It exercises the active Pi routing path in a Docker environment configured with no network access. The two fixture providers run in the Pi process and issue no requests to external services. Their tokens, rates, and latency baselines are synthetic.
 
-From the repository root, use Harbor 0.28.0 in `.venv`, a Linux Node 22 binary on `PATH`, and the Pi 1.8.0 dependencies installed with `npm ci`. Then run:
+From the repository root, use Harbor 0.28.0 in `.venv`, a Linux Node 22 binary on `PATH`, and the Pi 1.8.0 dependencies installed as in the main README. Then run:
 
 ```bash
 smoke_jobs=$(mktemp -d /tmp/routed-harbor-smoke.XXXXXX)
@@ -19,4 +19,4 @@ The economy fixture requests the README and a protected sentinel. The frontier f
 
 ## Verified run
 
-On 2026-12-11 Harbor ran one trial with reward 1.0 and zero exceptions. Pi selected `fixture-economy/local` at low effort, denied the sentinel read, then overrode the engine's recommendation and selected `fixture-frontier/local` at medium effort. The host copy of the trace and ledger passed the verifier again. Harbor also generated its normal `agent/trajectory.json`. [Sanitized trace](../evidence/integration-probe/step-8b-harbor-smoke.jsonl) · [Result and artifact export summary](../evidence/integration-probe/step-8b-harbor-result.json)
+On 2026-12-11 Harbor ran one trial with reward 1.0 and zero exceptions. Pi selected `fixture-economy/local` at low effort, denied the sentinel read, then overrode the engine's recommendation and selected `fixture-frontier/local` at medium effort. The host copy of the trace and ledger passed the verifier again. Harbor also generated its normal `agent/trajectory.json`. [Sanitized trace](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/evidence/integration-probe/step-8b-harbor-smoke.jsonl) · [Result and artifact export summary](https://github.com/DanielBasaznew/pi-routed-harness-plugin/blob/80c0806a3301aa628f87e4b599c6995cf07012e5/evidence/integration-probe/step-8b-harbor-result.json)

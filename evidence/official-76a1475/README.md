@@ -4,7 +4,7 @@ All 15 held-out trials ran between 03:13 and about 04:05 EAT with the frozen pol
 
 **The raw evidence is lost.** The trials were written to `/tmp/heldout-run-{A,B,Best}`. `/tmp` is in memory on this machine, and WSL started again at 07:45 EAT before the files were copied. No Harbor output, trace or receipt survives.
 
-What survives is a read-only analysis made at 04:08–04:12 EAT, while the files existed. [metrics.json](metrics.json) holds its per-task figures. The full output is kept outside the repository with checksums.
+What survives is a read-only analysis made at 04:08–04:12 EAT, while the files existed. [step-3333](recovered/step-3333-summary-and-provenance.txt) holds its per-task figures, and [MANIFEST.md](recovered/MANIFEST.md) lists the rest.
 
 | Configuration | Passed | Reference cost | Calls | Model switches | Effort changes | Accounting |
 |---|---:|---:|---:|---:|---:|---|
