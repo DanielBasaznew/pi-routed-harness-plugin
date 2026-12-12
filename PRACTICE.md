@@ -49,3 +49,13 @@ Next comparison tasks (non-held-out): `autonomous_worker_summary` (delegation ec
 ## Output cap: what is and is not established
 - Gemini: the cap is in the request Pi builds (`config.maxOutputTokens`) and on the wire. Server enforcement is the documented Gemini API behavior and includes thinking tokens.
 - Codex OAuth: Pi itself sends `max_output_tokens` on every request and the cap lowers it. **Whether the ChatGPT Codex backend enforces it cannot be established offline.** A response above the cap is visible as `usage.output` and, if it exceeds the reservation, as `reservation_breach`.
+
+## Monitored runs
+`scripts/monitored-smoke.py` runs one trial of one task under the stop conditions above, keeps the evidence (command, commit, diff, launcher log, job files, anything left only in the trial containers, `SHA256SUMS`, mode 0600) and removes only the containers and network that run created. Without `--execute` it validates inputs and starts nothing.
+```
+.venv/bin/python scripts/monitored-smoke.py --mode Best \
+  --ids harbor_adaptive_experiment/ids.txt --tasks harbor_adaptive_experiment/tasks \
+  --manifests harbor_adaptive_experiment/manifests --policy benchmark-practice-smoke-policy.json \
+  --output <new directory outside the repo> --credential-file <private 0600 auth file> --execute
+```
+For A/B/Best comparison use `benchmark-practice-policy.json` for all three modes, a separate `--output` per trial, and `--max-spend-before-test` if the baseline needs more headroom (the same value for all three).

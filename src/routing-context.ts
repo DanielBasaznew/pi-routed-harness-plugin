@@ -72,6 +72,9 @@ function isPhase(value: unknown): value is FailurePhase {
     || value === "genuine_recovery";
 }
 
+/** task_test reports at most this many failing test names. */
+const maxReportedFailedTests = 64;
+
 export function buildRoutingContext(
   request: Pick<ModelRouteRequest, "messages" | "previous" | "failed" | "reason">,
   economy: ModelRef,
@@ -91,7 +94,9 @@ export function buildRoutingContext(
   const failures = new Map<string, { count: number; test: boolean; phase?: FailurePhase }>();
   const reproFailures = new Set<string>();
   const passedTests = new Set<string>();
-  const testHistory = new Map<string, { open: boolean; lastRevision: number; lastFingerprint: string | null; failedSubtests: Set<string> }>();
+  // `failedSubtests` accumulates (regression detection); `lastFailing` is the latest run only (progress detection).
+  const testHistory = new Map<string, { open: boolean; lastRevision: number; lastFingerprint: string | null;
+    failedSubtests: Set<string>; lastFailing: readonly string[] }>();
   const recoveredTests = new Set<string>();
   const editedFiles = new Set<string>();
   const editsSincePass = new Map<string, number>();
@@ -186,7 +191,8 @@ export function buildRoutingContext(
         const newSubtests = subtests.filter((item) => !prev?.failedSubtests.has(item));
         const inferredPhase: FailurePhase = rev > 0 && (passedTests.has(key) || (prev?.open && newSubtests.length > 0))
           ? "newly_introduced_regression"
-          : prev?.open && (prev.lastRevision === rev || prev.lastFingerprint === fingerprint)
+          // A pre-edit reproduction is a baseline, not a repair attempt, so it cannot be repeated against.
+          : prev?.open && prev.lastRevision > 0 && (prev.lastRevision === rev || prev.lastFingerprint === fingerprint)
             ? "repeated_no_progress"
             : rev === 0 && !prev?.open
               ? "pre_edit_reproduction"
@@ -203,10 +209,16 @@ export function buildRoutingContext(
             lastRevision: rev,
             lastFingerprint: fingerprint,
             failedSubtests: new Set(subtests),
+            lastFailing: subtests,
           });
         } else {
           reproFailures.delete(key);
-          const prevOpenCount = failures.get(key)?.count ?? (prev?.open ? 1 : 0);
+          // Only failures after a change count as attempts. Fixing some failing tests without adding any is progress,
+          // which restarts the count. Truncated lists cannot show this.
+          const progressed = phase === "post_edit_repair_failure" && prev !== undefined && subtests.length > 0
+            && subtests.length < prev.lastFailing.length && prev.lastFailing.length < maxReportedFailedTests
+            && subtests.every((item) => prev.lastFailing.includes(item));
+          const prevOpenCount = progressed ? 0 : failures.get(key)?.count ?? 0;
           const nextCount = phase === "repeated_no_progress" ? Math.max(2, prevOpenCount + 1) : prevOpenCount + 1;
           failures.set(key, { count: nextCount, test: true, phase });
           testHistory.set(key, {
@@ -214,6 +226,7 @@ export function buildRoutingContext(
             lastRevision: rev,
             lastFingerprint: fingerprint,
             failedSubtests: new Set([...(prev?.failedSubtests ?? []), ...subtests]),
+            lastFailing: subtests,
           });
         }
       } else {

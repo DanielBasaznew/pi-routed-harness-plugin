@@ -16,3 +16,6 @@ Known remaining: Sol to Gemini after a Sol tool call is still incompatible (Pi 1
 
 ## Smoke trial 1 (2026-12-12) and fix
 The first hosted trial failed client-side before any request: the output cap used `structuredClone` (destroying the Gemini `AbortSignal`), targeted `generationConfig` instead of `config`, and relied on a hook exception that Pi swallows. The cap now copies only the path to the limit, refuses payloads it cannot genuinely cap, and fails closed by aborting and replacing the payload. A client failure before any payload exists, or a router refusal, settles at zero (`notDispatched`); every other no-response failure stays unknown.
+
+## Progress tracking (after smoke trial 2)
+The pre-edit reproduction was counted as a first repair attempt, so the first failed repair was reported as `repeated_no_progress` even when it had fixed two of three failing tests. Now only failures after a change count; a run that fixes some failing tests without adding any restarts the count; unchanged, different or additional failures still count; post-edit failures, regressions and sensitive floors escalate as before.

@@ -1006,7 +1006,9 @@ export class CodingTask {
               ? "pre_edit_reproduction"
               : wasPassed || (prev?.openFailure && newSubtests.length > 0)
                 ? "newly_introduced_regression"
-                : prev?.openFailure && (prev.lastRevision === this.workspaceRevision || prev.lastFingerprint === failureFingerprint)
+                // "Repeated" needs an earlier failed repair: the pre-edit reproduction (revision 0) is only the baseline.
+                : prev?.openFailure && prev.lastRevision > 0
+                    && (prev.lastRevision === this.workspaceRevision || prev.lastFingerprint === failureFingerprint)
                   ? "repeated_no_progress"
                   : "post_edit_repair_failure";
             this.testStates.set(name, {

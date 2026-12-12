@@ -504,3 +504,60 @@ for (const id of ["rules", "weighted"]) {
     assert.equal(complexRecoveredCtx.workType, "verification_recovery");
   });
 }
+
+// ---- Repair-attempt progress tracking -------------------------------------------------------------------------------
+const testCall = (id) => ({ role: "assistant", content: [{ type: "toolCall", id, name: "task_test", arguments: { name: "unit" } }] });
+const failedRun = (id, phase, workspaceRevision, failureFingerprint, failedTests) => ({ role: "toolResult", toolCallId: id,
+  toolName: "task_test", isError: true,
+  details: { outcome: { category: "execution_failed", tool: "task_test", executed: true, phase, workspaceRevision, failureFingerprint, failedTests } } });
+const runs = (...list) => context([prompt("Fix the scheduler"),
+  ...list.flatMap(([phase, rev, fingerprint, tests], i) => [testCall(`t${i}`), failedRun(`t${i}`, phase, rev, fingerprint, tests)])],
+  "continuation", economy);
+const baseline = ["pre_edit_reproduction", 0, "base", ["a", "b", "c"]];
+const repeated = (ctx) => [ctx.tools.repeatedFailures, ctx.tools.repeatedFailuresWithoutProgress];
+
+test("repeating the pre-edit reproduction is a baseline, never a failed repair attempt", () => {
+  const ctx = runs(baseline, baseline, baseline);
+  assert.deepEqual(repeated(ctx), [0, 0]);
+  assert.equal(ctx.tools.failedTestCommands, 0);
+  assert.equal(ctx.tools.preEditReproductionFailures, 1);
+});
+
+test("the first failed repair after reproduction escalates as a failure but not as a repeat (smoke call 8)", () => {
+  const ctx = runs(baseline, ["post_edit_repair_failure", 2, "one-left", ["c"]]);
+  assert.equal(ctx.tools.postEditRepairFailures, 1);
+  assert.deepEqual(repeated(ctx), [0, 0]);
+  for (const id of ["rules", "weighted"]) assert.equal(selectEngine(id).recommend(ctx).tier, "frontier", `${id} still escalates`);
+  assert.doesNotMatch(selectEngine("weighted").recommend(ctx).reason, /without progress/);
+});
+
+test("repair attempts without progress count as repeated: unchanged, different failures, or more failures", () => {
+  for (const second of [
+    ["repeated_no_progress", 3, "one-left", ["c"]],
+    ["post_edit_repair_failure", 3, "changed-message", ["c"]],
+    ["post_edit_repair_failure", 3, "other", ["b"]],
+    ["newly_introduced_regression", 3, "worse", ["c", "a"]],
+  ]) {
+    const ctx = runs(baseline, ["post_edit_repair_failure", 2, "one-left", ["c"]], second);
+    assert.equal(ctx.tools.repeatedFailures, 1, second[2]);
+  }
+});
+
+test("a repair that fixes some failing tests restarts the count; unknown or truncated test lists cannot show progress", () => {
+  const improving = runs(baseline, ["post_edit_repair_failure", 2, "two", ["b", "c"]], ["post_edit_repair_failure", 3, "one", ["c"]]);
+  assert.deepEqual(repeated(improving), [0, 0]);
+  assert.equal(improving.tools.postEditRepairFailures, 1, "the open failure still escalates");
+  const thenStuck = runs(baseline, ["post_edit_repair_failure", 2, "two", ["b", "c"]], ["post_edit_repair_failure", 3, "one", ["c"]],
+    ["repeated_no_progress", 4, "one", ["c"]]);
+  assert.equal(thenStuck.tools.repeatedFailures, 1);
+  assert.equal(runs(["post_edit_repair_failure", 1, "x", []], ["post_edit_repair_failure", 2, "y", []]).tools.repeatedFailures, 1);
+  const names = Array.from({ length: 64 }, (_, i) => `t${i}`);
+  assert.equal(runs(["post_edit_repair_failure", 1, "x", names], ["post_edit_repair_failure", 2, "y", names.slice(1)]).tools.repeatedFailures, 1);
+});
+
+test("without a trusted phase the inferred first repair is not a repeat of the baseline", () => {
+  const ctx = runs([undefined, 0, "same", ["a"]], [undefined, 1, "same", ["a"]]);
+  assert.equal(ctx.tools.postEditRepairFailures, 1);
+  assert.deepEqual(repeated(ctx), [0, 0]);
+  assert.equal(runs([undefined, 0, "same", ["a"]], [undefined, 1, "same", ["a"]], [undefined, 2, "same", ["a"]]).tools.repeatedFailuresWithoutProgress, 1);
+});

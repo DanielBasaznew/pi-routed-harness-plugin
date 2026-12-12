@@ -788,3 +788,24 @@ test("task_patch rejects combined editing methods atomically with actionable gui
   assert.equal(deniedCombined.isError, true);
   assert.equal(deniedCombined.details.outcome.category, "policy_rejected");
 });
+
+test("the first failed repair after reproduction is not a repeat; a second unchanged repair is", async (t) => {
+  const { root, dir } = setup(t);
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/logic.cjs"), "exports.value = 1;\n");
+  writeFileSync(join(root, "src/check.test.cjs"), "require('node:assert').equal(require('./logic.cjs').value, 2, 'value');\n");
+  const task = new CodingTask(root, { read: [], edit: [], repository: { readRoots: ["src"], editRoots: ["src"] },
+    tests: { unit: "src/check.test.cjs" }, deadlineMs: 20000, maxTurns: 10 });
+  t.after(() => task.close());
+  const tools = new Map();
+  installCodingTools({ registerTool: (tool) => tools.set(tool.name, tool) }, () => task);
+  installTaskTestTool({ registerTool: (tool) => tools.set(tool.name, tool) }, () => task, task.testNames());
+  const run = async (id) => (await tools.get("task_test").execute(id, { name: "unit" })).details.outcome.phase;
+  // A change that leaves the failure exactly as it was.
+  const patch = (id, from, to) => tools.get("task_patch").execute(id, { changes: [{ path: "src/logic.cjs", oldText: from, newText: to }] });
+  assert.equal(await run("t0"), "pre_edit_reproduction");
+  await patch("p1", "exports.value = 1;", "exports.value = 1; // a");
+  assert.equal(await run("t1"), "post_edit_repair_failure");
+  await patch("p2", "// a", "// b");
+  assert.equal(await run("t2"), "repeated_no_progress");
+});
