@@ -614,6 +614,9 @@ test("coding task_delegate delegates economical ordinary work, blocks uneconomic
   assert.equal(receipt.accountingComplete, true);
   assert.equal(receipt.delegations.count, 1);
   assert.equal(receipt.delegations.completed, 1);
+  assert.deepEqual([receipt.delegationLifecycle.requested, receipt.delegationLifecycle.dispatched, receipt.delegationLifecycle.completed,
+    receipt.delegationLifecycle.rejected], [3, 1, 1, 2], "nested and sensitive requests are rejected, one child ran");
+  assert.ok(completedSubtask.comparison.copyBackCostUsd > 0, "re-writing a summary is charged to delegation");
   assert.equal(receipt.budget.tokens.input, 500 + 240);
   assert.equal(receipt.budget.tokens.output, 80 + 45);
 

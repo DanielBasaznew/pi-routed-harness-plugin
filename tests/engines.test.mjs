@@ -317,7 +317,7 @@ for (const id of ["rules", "weighted"]) {
     assert.equal(unknownAdvice.tier, id === "rules" ? "frontier" : "economy");
     assert.equal(unknownAdvice.thinkingLevel, "medium");
 
-    // Post-edit failure escalates to frontier@high despite verified ordinary scope.
+    // Post-edit failure escalates to frontier@medium despite verified ordinary scope.
     const postEditCtx = buildRoutingContext({
       reason: "continuation",
       previous: { model: economy },
@@ -334,7 +334,7 @@ for (const id of ["rules", "weighted"]) {
     }, economy, frontier, false, 1, "ordinary");
     const escalatedAdvice = engine.recommend(postEditCtx);
     assert.equal(escalatedAdvice.tier, "frontier");
-    assert.equal(escalatedAdvice.thinkingLevel, "high");
+    assert.equal(escalatedAdvice.thinkingLevel, "medium");
   });
 
   test(`${id} classifies observable work types without speculative routing or trusting prompt security keywords`, () => {
@@ -560,4 +560,46 @@ test("without a trusted phase the inferred first repair is not a repeat of the b
   assert.equal(ctx.tools.postEditRepairFailures, 1);
   assert.deepEqual(repeated(ctx), [0, 0]);
   assert.equal(runs([undefined, 0, "same", ["a"]], [undefined, 1, "same", ["a"]], [undefined, 2, "same", ["a"]]).tools.repeatedFailuresWithoutProgress, 1);
+});
+
+// ---- Suspected complexity and stepped escalation -------------------------------------------------------------------
+const ordinaryContext = (text, messages = []) => buildRoutingContext({ reason: messages.length ? "continuation" : "user",
+  previous: messages.length ? { model: economy } : undefined, messages: [prompt(text), ...messages] }, economy, frontier, false, undefined, "ordinary");
+
+test("topic words alone do not make reading, describing or routine test work complex", () => {
+  for (const text of ["Summarize the architecture of this service", "Explain the migration guide in docs/",
+    "List files that mention concurrency", "Document the architecture in the handbook", "Add a regression test for parse()"]) {
+    const ctx = ordinaryContext(text);
+    assert.notEqual(ctx.complexity, "complex", text);
+    assert.equal(ctx.complexitySignals, undefined);
+    for (const id of ["rules", "weighted"]) assert.equal(selectEngine(id).recommend(ctx).tier, "economy", `${id}: ${text}`);
+  }
+});
+
+test("requests to change or diagnose complex behavior still start on the frontier tier, and say why", () => {
+  for (const [text, signal] of [["Fix the race condition in queue.mjs", "race condition"], ["Find the root cause of the deadlock", "deadlock"],
+    ["Summarize the architecture and refactor the store", "architecture"], ["Fix the regression and add a regression test", "regression"]]) {
+    const ctx = ordinaryContext(text);
+    assert.ok(ctx.complexitySignals?.includes(signal), text);
+    for (const id of ["rules", "weighted"]) assert.equal(selectEngine(id).recommend(ctx).tier, "frontier", `${id}: ${text}`);
+  }
+});
+
+test("request text cannot lower the tier below what failures demand", () => {
+  const ctx = ordinaryContext("Summarize the architecture", [testCall("t0"), failedRun("t0", "post_edit_repair_failure", 1, "x", ["a"])]);
+  for (const id of ["rules", "weighted"]) assert.equal(selectEngine(id).recommend(ctx).tier, "frontier");
+});
+
+test("a failed repair raises the model first; effort rises only when that was not enough", () => {
+  const first = ["post_edit_repair_failure", 2, "one", ["c"]];
+  const steps = (text, ...list) => ordinaryContext(text, list.flatMap(([phase, rev, fp, tests], i) => [testCall(`t${i}`), failedRun(`t${i}`, phase, rev, fp, tests)]));
+  for (const id of ["rules", "weighted"]) {
+    const advise = (...args) => { const { tier, thinkingLevel } = selectEngine(id).recommend(steps(...args)); return [tier, thinkingLevel]; };
+    assert.deepEqual(advise("Fix the scheduler", baseline, first), ["frontier", "medium"], id);
+    assert.deepEqual(advise("Fix the scheduler", baseline, first, ["repeated_no_progress", 3, "one", ["c"]]), ["frontier", "high"], id);
+    assert.deepEqual(advise("Fix the scheduler", baseline, ["newly_introduced_regression", 2, "r", ["z"]]), ["frontier", "high"], id);
+    assert.deepEqual(advise("Fix the race condition", baseline, first), ["frontier", "high"], id);
+  }
+  const unknownScope = runs(baseline, first);
+  assert.equal(selectEngine("rules").recommend(unknownScope).thinkingLevel, "high", "unverified scope keeps the higher effort");
 });

@@ -44,6 +44,11 @@ class StopConditions(unittest.TestCase):
         self.assertEqual(self.check(trace(failed, failed)), [])
         self.assertEqual(self.check(trace(call(0.6)), logs=[b'{"toolName":"task_test"}']), [])
 
+    def test_total_spend_limit_applies_after_the_first_test(self):
+        log = [b'{"toolName":"task_test"}']
+        self.assertEqual(monitor.violations(trace(call(1.2)), log, [], [SECRET], max_spend=1.0), ["spend_limit"])
+        self.assertEqual(monitor.violations(trace(call(0.9)), log, [], [SECRET], max_spend=1.0), [])
+
     def test_credential_exposure_anywhere(self):
         for kwargs in ({"traces": [SECRET]}, {"traces": [], "logs": [SECRET]}, {"traces": [], "blobs": [b"x" + SECRET]}):
             self.assertEqual(self.check(**kwargs), ["credential_exposure"])
@@ -111,6 +116,39 @@ class Inputs(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(b"synthetic-key-123", path.read_bytes())
         self.assertNotIn("synthetic-key-123", printed.getvalue())
+
+    def test_an_operator_interrupt_still_stops_the_trial_and_seals_evidence(self):
+        out = self.dir / "evidence"
+
+        class Trial:
+            pid, returncode = 4321, None
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def poll(self):
+                return self.returncode
+
+            def wait(self, timeout=None):
+                self.returncode = -2
+
+        with patch.object(monitor.subprocess, "Popen", Trial), patch.object(monitor, "docker", return_value=""), \
+                patch.object(monitor, "git", return_value="abc\n"), patch.object(monitor.os, "killpg") as kill, \
+                patch.object(monitor.signal, "signal"), patch.object(monitor.time, "sleep", side_effect=KeyboardInterrupt), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(monitor.main(self.args(out, "--execute")), 1)
+        kill.assert_called_once()
+        self.assertEqual(json.loads((out / "monitor.json").read_text())["aborted"], ["operator_interrupt"])
+        self.assertTrue((out / "SHA256SUMS").is_file())
+
+    def test_one_id_can_be_selected_from_a_longer_list(self):
+        (self.dir / "ids.txt").write_text("other\ntask\n")
+        with redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(monitor.main(self.args(self.dir / "new", "--task-id", "task")), 0)
+        self.assertIn("one trial of task", printed.getvalue())
+        for extra in ((), ("--task-id", "absent")):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                monitor.main(self.args(self.dir / "new", *extra))
 
 
 if __name__ == "__main__":

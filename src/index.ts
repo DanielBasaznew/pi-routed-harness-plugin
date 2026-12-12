@@ -206,6 +206,21 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     directParentEstimatedUsd: number | null;
     netSavingsUsd: number | null;
   }[] = [];
+  /** Every delegation request in this task, by final status. "Never requested" is an empty object on a receipt that says available. */
+  let delegationStatuses: Record<string, number> = {};
+  let delegationDispatched = 0;
+  /** Why delegation cannot run for the whole task, or null when the tool can be used. */
+  const delegationUnavailable = () => !codingTask ? "coding_task_unavailable"
+    : routingOff ? "routing_off"
+      : benchmark && benchmarkPin ? "benchmark_pinned_disabled"
+        : !configState.config?.models.some((model) => model.tier === "economy") ? "no_economy_model" : null;
+  const delegationLifecycle = () => {
+    const requested = Object.values(delegationStatuses).reduce((sum, count) => sum + count, 0);
+    const completed = delegationStatuses.completed ?? 0;
+    const unavailable = delegationUnavailable();
+    return { available: unavailable === null, unavailableReason: unavailable, requested, dispatched: delegationDispatched,
+      completed, failed: delegationDispatched - completed, rejected: requested - delegationDispatched, statuses: { ...delegationStatuses } };
+  };
   const getCodingTask = () => {
     if (!codingTask) {
       const detail = codingInitFailure ? ` (${codingInitFailure.phase}: ${codingInitFailure.reason})` : "";
@@ -320,6 +335,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     taskCalls = [];
     taskClassifiers = [];
     taskDelegations = [];
+    delegationStatuses = {};
+    delegationDispatched = 0;
     taskStatus = "settled";
     taskFailures = [];
     consecutiveFailures = 0;
@@ -418,7 +435,14 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
     }
     return { recommendation: outcome.recommendation, jevOutcome: outcome };
   }
-  async function runSubtaskDelegation(input: {
+  async function runSubtaskDelegation(input: Parameters<typeof evaluateSubtaskDelegation>[0]) {
+    const result = await evaluateSubtaskDelegation(input);
+    if (input.delegationReason === "autonomous_tool") {
+      delegationStatuses[result.status] = (delegationStatuses[result.status] ?? 0) + 1;
+    }
+    return result;
+  }
+  async function evaluateSubtaskDelegation(input: {
     spec: SubtaskSpec;
     delegationReason: "operator_requested" | "autonomous_tool";
     parentTaskId: string;
@@ -591,6 +615,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       alreadyExposedPaths: parentExposedPaths,
       expectedOutputTokens: calibration.expectedOutput(
         { model: `${approved.model.provider}/${approved.model.id}`, thinking: approved.thinkingLevel }, executionSpec.maxOutputTokens) ?? null,
+      parentRepeatsResult: routingContext.workType !== "routine_exploration",
     }) : null;
     if (comparison && !comparison.economical) {
       write({ ...trace, comparison, status: "delegation_uneconomical", budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
@@ -601,7 +626,26 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       };
     }
     if (codingTask) codingTask.checkTime();
+    // Child calls use the same provider quota as parent calls. Delegation is optional, so it never waits for the quota.
+    const childProvider = approved.model.provider;
+    const childTokens = plan.policy.evidence.preDispatch.find(({ model }) =>
+      model === `${candidate.physical.provider}/${candidate.physical.id}`)?.assessment?.economics.proposed;
+    const childPacing = pacer.enabled
+      ? pacer.assess(childProvider, (childTokens?.prefixTokens ?? 0) + executionSpec.maxOutputTokens) : null;
+    if (childPacing && (childPacing.impossible || childPacing.waitMs > 0)) {
+      write({ ...trace, ...(comparison ? { comparison } : {}), status: "rate_limit_deferred", pacing: childPacing,
+        budgetBefore, reservedUsd: 0, budgetAfter: budgetBefore });
+      return {
+        status: "rate_limit_deferred", text: null as string | null, errorCategory: "policy_rejected" as const,
+        message: "Delegation skipped: the child provider's request quota is in use. Perform this step directly.",
+      };
+    }
+    const childPacingId = pacer.enabled
+      ? pacer.reserve(childProvider, (childTokens?.prefixTokens ?? 0) + executionSpec.maxOutputTokens) : null;
     activeDelegations++;
+    // Written before sending, so an interrupted child still leaves evidence that delegation passed every gate.
+    write({ ...base, type: "subtask_admitted", selected: approved });
+    let childUsageTokens: number | null | "keep" = "keep";
     try {
       const outcome = await runBoundedChild({
         spec: executionSpec, approved, physical: candidate.physical, rates: candidate.rates, subtaskId, budget: parentBudget,
@@ -609,6 +653,11 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         allowResolvedSize: resolvedFileRefPaths.length > 0,
         stream: (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options),
       });
+      // reservedUsd is zero only when the child was refused before sending, so nothing used the provider's quota.
+      if (isAutonomous && outcome.reservedUsd > 0) delegationDispatched++;
+      childUsageTokens = outcome.reservedUsd === 0 ? null : outcome.usage ? outcome.usage.totalTokens : "keep";
+      if (outcome.status === "rate_limited") pacer.noteRateLimited(childProvider, null);
+      else if (outcome.status === "completed") pacer.noteSuccess(childProvider);
       if (isAutonomous && (outcome.reservedUsd > 0 || outcome.reconciliation)) {
         taskDelegations.push({
           subtaskId, model: `${approved.model.provider}/${approved.model.id}`,
@@ -628,6 +677,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       };
     } finally {
       activeDelegations--;
+      if (childPacingId !== null) pacer.settle(childProvider, childPacingId, childUsageTokens);
     }
   }
   if (coding) {
@@ -655,6 +705,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
       async execute(_id, params, signal, _onUpdate, ctx) {
         const spec = parseSubtask(params, { allowFilePaths: true });
         if (!spec) {
+          delegationStatuses.invalid_spec = (delegationStatuses.invalid_spec ?? 0) + 1;
+          write({ type: "subtask", parentTaskId: taskId, subtaskId: randomUUID(), delegationReason: "autonomous_tool", status: "invalid_spec" });
           return {
             content: [{ type: "text" as const, text: "Invalid subtask specification." }],
             details: { outcome: { category: "validation_error", tool: "task_delegate", executed: false } },
@@ -747,6 +799,8 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
         if (audit) write({ type: "scope_audit", taskId, result: audit.result, basis: audit.basis ?? null, entries: audit.entries,
           matched: audit.matched, startingScope: scope.snapshot().classification });
         installTaskTestTool(pi, getCodingTask, codingTask.testNames());
+        const unavailable = delegationUnavailable();
+        write({ type: "delegation_availability", taskId, tool: "task_delegate", available: unavailable === null, reason: unavailable });
       } catch (error) {
         recordInitFailure(phase, safeErrorReason(error, "Coding task initialization failed."));
       }
@@ -1067,6 +1121,7 @@ export default function routedHarnessProbe(pi: ExtensionAPI): void {
           models: [...new Set(taskClassifiers.map((c) => c.model).filter((m): m is string => m !== null))],
         },
       } : {}),
+      ...(coding ? { delegationLifecycle: delegationLifecycle() } : {}),
       ...(taskDelegations.length ? {
         delegations: {
           count: taskDelegations.length,

@@ -2,8 +2,9 @@
 """Run one hosted Harbor trial under live stop conditions, preserving evidence.
 
 Stop conditions (any one interrupts the trial): an unknown accounting call, a reservation breach, a budget_unknown
-block, reference spend above --max-spend-before-test before the first task_test, more than --max-failures provider
-failures, a credential value in any trace or artifact, or the wall-clock limit.
+block, reference spend above --max-spend-before-test before the first task_test or above --max-spend at any time, more
+than --max-failures provider failures, a credential value in any trace or artifact, the wall-clock limit, or an operator
+interrupt (Ctrl+C, terminal close or SIGTERM). Evidence is sealed in every case.
 
 Exactly one task and one trial per output directory. Credential values are read only to detect leaks; they are never
 printed or written. Without --execute the script validates inputs and runs nothing.
@@ -30,7 +31,8 @@ def secret_values(auth: dict) -> list[bytes]:
             for name, value in entry.items() if name in SECRET_FIELDS and isinstance(value, str) and len(value) >= 8]
 
 
-def violations(traces, logs, blobs, secrets, *, max_spend_before_test=0.5, max_failures=2) -> list[str]:
+def violations(traces, logs, blobs, secrets, *, max_spend_before_test=0.5, max_failures=2,
+               max_spend=None) -> list[str]:
     """Stop conditions met by the trace bytes, agent log bytes and other artifact bytes."""
     found, failures = set(), 0
     tested = any(b'"toolName":"task_test"' in log for log in logs)
@@ -52,6 +54,8 @@ def violations(traces, logs, blobs, secrets, *, max_spend_before_test=0.5, max_f
                 found.add("budget_unknown_block")
             if not tested and (budget.get("referenceEstimatedUsd") or 0) > max_spend_before_test:
                 found.add("spend_limit_before_first_test")
+            if max_spend is not None and (budget.get("referenceEstimatedUsd") or 0) > max_spend:
+                found.add("spend_limit")
             if row.get("type") == "call" and row.get("failure"):
                 count += 1
         failures = max(failures, count)
@@ -84,6 +88,10 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout
 
 
+def interrupt(*_):
+    raise KeyboardInterrupt
+
+
 def seal(out: Path) -> None:
     for path in out.rglob("*"):
         if not path.is_symlink():
@@ -104,6 +112,8 @@ def main(argv=None) -> int:
     for name in ("ids", "tasks", "manifests", "policy", "output", "credential-file"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--max-spend-before-test", type=float, default=0.5)
+    parser.add_argument("--max-spend", type=float, default=1.0, help="Reference USD for the whole trial")
+    parser.add_argument("--task-id", help="Run this one id from a longer --ids list, for example HELDOUT.md")
     parser.add_argument("--max-failures", type=int, default=2)
     parser.add_argument("--wall-limit-seconds", type=int, default=1500)
     parser.add_argument("--execute", action="store_true", help="Authorize the hosted trial")
@@ -111,8 +121,12 @@ def main(argv=None) -> int:
 
     out, auth_path = args.output.resolve(), args.credential_file.resolve()
     ids = args.ids.read_text().split()
+    if args.task_id:
+        if args.task_id not in ids:
+            parser.error("--task-id must be one of the ids in --ids.")
+        ids = [args.task_id]
     if len(ids) != 1:
-        parser.error("The monitor runs exactly one task: --ids must name one.")
+        parser.error("The monitor runs exactly one task: --ids must name one, or use --task-id.")
     if out.exists():
         parser.error("--output must not exist: earlier evidence is never overwritten.")
     if out.is_relative_to(ROOT) or auth_path.is_relative_to(ROOT):
@@ -123,14 +137,17 @@ def main(argv=None) -> int:
     manifest = json.loads((args.manifests / f"{ids[0]}.json").read_text())
     validity_ms = manifest["deadlineMs"] + 600_000
     command = [str(ROOT / ".venv/bin/python"), str(ROOT / "scripts/harbor-benchmark.py"), "--mode", args.mode,
-               "--engine", args.engine, "--ids", str(args.ids), "--tasks", str(args.tasks), "--manifests",
+               "--engine", args.engine, "--ids", str(out / "task-id.txt"), "--tasks", str(args.tasks), "--manifests",
                str(args.manifests), "--policy", str(args.policy), "--jobs-dir", str(out / "jobs"),
                "--credential-file", str(auth_path), "--execute"]
     if not args.execute:
         print(f"Inputs are valid. Add --execute to run one trial of {ids[0]}.")
         return 0
 
+    for name in ("SIGTERM", "SIGHUP"):
+        signal.signal(getattr(signal, name), interrupt)
     out.mkdir(mode=0o700, parents=True)
+    (out / "task-id.txt").write_text(ids[0] + "\n")
     redacted = " ".join(command).replace(str(auth_path), "<private auth file>").replace(str(ROOT), ".")
     (out / "command.txt").write_text(f"ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS={validity_ms} {redacted}\n")
     (out / "head.txt").write_text(git("rev-parse", "HEAD"))
@@ -153,7 +170,7 @@ def main(argv=None) -> int:
 
     def check(blobs=()):
         return violations(*sources(), blobs, secrets, max_spend_before_test=args.max_spend_before_test,
-                          max_failures=args.max_failures)
+                          max_failures=args.max_failures, max_spend=args.max_spend)
 
     env = {**os.environ, "ROUTED_HARNESS_MIN_TOKEN_VALIDITY_MS": str(validity_ms)}
     started, aborted, removed = time.time(), [], []
@@ -168,6 +185,8 @@ def main(argv=None) -> int:
                 if aborted:
                     break
                 time.sleep(1)
+        except KeyboardInterrupt:
+            aborted = ["operator_interrupt"]
         finally:
             # Also reached if the monitor itself fails: the trial never runs unwatched.
             if proc.poll() is None:

@@ -9,6 +9,21 @@ const exploreOnlyTask = /^(?:(?:please|first)\s+)*(?:read|list|show|locate|find|
 const implementationVerb = /\b(?:fix|edit|patch|implement|modify|update|rewrite|create|add|remove|refactor|debug|solve)\b/i;
 const straightforwardEditTask = /^(?:(?:please|first)\s+)*(?:fix|edit|update|patch|implement|add|change|rename)\b/i;
 const complexTask = /\b(?:refactor|migration|migrate|race condition|concurrency|deadlock|regression|cross-module|multiple files|root cause|architecture)\b/i;
+const complexTerms = new RegExp(complexTask.source, "gi");
+/** Phrases that contain a complexity word but name an ordinary artifact, for example "add a regression test". */
+const incidentalTerms = /\bregression\s+(?:tests?|suite|coverage)\b|\b(?:architecture|migration)\s+(?:docs?|documentation|diagrams?|notes?|guides?|overview)\b/gi;
+const diagnosisTask = /\b(?:root cause|diagnos\w*|debug\w*|investigat\w*|why)\b/i;
+
+/**
+ * Complexity suspected from the request text. The words only count when the request asks for work on them: reading or
+ * describing a topic ("summarize the architecture") is not complex, diagnosing it is. This is suspicion, not evidence;
+ * demonstrated difficulty comes from the failure signals below. Only fixed vocabulary is returned, never task text.
+ */
+function suspectedComplexity(task: string): string[] {
+  const readOnly = (docSummaryTask.test(task) || exploreOnlyTask.test(task)) && !implementationVerb.test(task);
+  if (readOnly && !diagnosisTask.test(task)) return [];
+  return [...new Set((task.replace(incidentalTerms, " ").match(complexTerms) ?? []).map((term) => term.toLowerCase()))];
+}
 const testCommand = /^(?:pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|npm\s+(?:test|run\s+test)\b|(?:pnpm|yarn|bun|cargo|go)\s+test\b|node\s+--test\b|make\s+test\b)/;
 const exploreToolNames = new Set(["task_read", "task_read_many", "task_list", "task_search", "read", "grep", "find", "ls"]);
 const editToolNames = new Set(["task_edit", "task_patch", "edit", "write"]);
@@ -88,7 +103,8 @@ export function buildRoutingContext(
   const content = user?.role === "user" ? user.content : [];
   const task = (typeof content === "string" ? content : content
     .map((part) => part.type === "text" ? part.text : "").join(" ")).trim();
-  const complexity = complexTask.test(task) ? "complex" : simpleTask.test(task) ? "simple" : "unknown";
+  const complexitySignals = suspectedComplexity(task);
+  const complexity = complexitySignals.length ? "complex" : simpleTask.test(task) ? "simple" : "unknown";
 
   const calls = new Map<string, { key: string; test: boolean; structuredTaskTest: boolean; isEdit: boolean; action: ToolAction; editPaths: string[] }>();
   const failures = new Map<string, { count: number; test: boolean; phase?: FailurePhase }>();
@@ -307,6 +323,7 @@ export function buildRoutingContext(
   return {
     reason: request.reason,
     complexity,
+    ...(complexitySignals.length ? { complexitySignals } : {}),
     ...(trustedScope ? { scope: trustedScope } : {}),
     workType,
     previousModel: previous ? { provider: previous.provider, id: previous.id, tier } : null,

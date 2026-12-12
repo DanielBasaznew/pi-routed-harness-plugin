@@ -291,7 +291,7 @@ for (const engine of ["rules", "weighted"]) {
     addTest("failed", "check", true);
     const escalated = next(ordinary);
     assert.equal(escalated.model.provider, "openai-codex");
-    assert.equal(escalated.thinkingLevel, engine === "rules" ? "high" : "medium");
+    assert.equal(escalated.thinkingLevel, "medium", "the first failed repair raises the model, not the effort as well");
     h.complete(escalated);
     addTest("different", "unrelated", false);
     const stillFailed = next(escalated);
@@ -824,13 +824,14 @@ test("post-recovery routing selects compatible calibrated gpt-6.2-sol low fallba
   await h.tools.get("task_read").execute("r1", { path: "answer.cjs" });
   const escalated = h.route({ ...bugPrompt, reason: "continuation", previous: first, messages: buildMessages(false) });
   assert.equal(escalated.model.provider, "openai-codex");
-  assert.equal(escalated.thinkingLevel, "high");
+  assert.equal(escalated.thinkingLevel, "medium");
   h.complete(escalated, "toolUse");
 
   const recovered = h.route({ ...bugPrompt, reason: "continuation", previous: escalated, messages: buildMessages(true) });
   assert.equal(recovered.model.provider, "openai-codex");
   assert.equal(recovered.model.id, "gpt-6.2-sol");
-  assert.equal(recovered.thinkingLevel, "low");
+  // Low is calibrated, so it is priced instead of blocked. Medium wins only because its prompt cache is already warm.
+  assert.equal(recovered.thinkingLevel, "medium");
   h.complete(recovered);
 
   const recoveredCall = h.readTrace().filter((entry) => entry.type === "call").at(-1);
@@ -838,7 +839,10 @@ test("post-recovery routing selects compatible calibrated gpt-6.2-sol low fallba
   assert.equal(recoveredCall.policy.dispatchReady, true);
   assert.ok(recoveredCall.policy.rules.includes("recovery_observed"));
   assert.ok(recoveredCall.policy.rules.includes("provider_history_incompatible"));
-  assert.equal(recoveredCall.policy.evidence.preDispatch.find((p) => p.model === "openai-codex/gpt-6.2-sol").assessment.latency.estimatedMs, 2100);
+  assert.ok(recoveredCall.policy.rules.includes("stay_cheaper_or_equal"));
+  const low = recoveredCall.policy.evidence.preDispatch.find((p) => p.model === "openai-codex/gpt-6.2-sol" && p.thinkingLevel === "low");
+  assert.deepEqual(low.rejectedBy, ["stay_cheaper_or_equal"]);
+  assert.equal(low.assessment.latency.estimatedMs, 2100);
 });
 
 test("verified ordinary coding manifest starts on Gemini, escalates to GPT on failed test with cache loss, and fails closed on sensitive roots", async (t) => {
@@ -1229,7 +1233,7 @@ test("Stage 3B runtime: verified ordinary bugfix starts on Gemini low, keeps flo
       ];
       const third = h.route({ ...bugPrompt, reason: "continuation", previous: second, messages: postEditFailMsgs });
       assert.equal(third.model.provider, "openai-codex");
-      assert.equal(third.thinkingLevel, "high");
+      assert.equal(third.thinkingLevel, "medium");
       h.complete(third, "stop");
       h.handlers.get("agent_settled")({ aborted: false });
       assert.equal(postEditFailMsgs[3].content[0].thoughtSignature, editSig);

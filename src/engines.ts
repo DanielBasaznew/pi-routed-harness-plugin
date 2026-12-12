@@ -23,6 +23,8 @@ export type WorkType =
 export interface RoutingContext {
   reason: RoutingReason;
   complexity: "simple" | "complex" | "unknown";
+  /** Request words that made complexity "complex": suspected from text, not demonstrated by a failure. */
+  complexitySignals?: string[];
   scope?: TrustedScopeClass;
   workType?: WorkType;
   previousModel: { provider: string; id: string; tier: Tier | null } | null;
@@ -70,6 +72,17 @@ export interface RoutingEngine {
   recommend(context: RoutingContext): Recommendation;
 }
 
+/**
+ * Effort for a failure that forces the frontier tier. Moving up a model is already one step up, so the first failed
+ * repair on ordinary work gets the frontier model at its default effort. High effort needs evidence that a step up was
+ * not enough: a repeated failure without progress, a regression, or work already suspected complex or not ordinary.
+ */
+function escalationThinking(context: RoutingContext): "medium" | "high" {
+  const { tools } = context;
+  return tools.repeatedFailures > 0 || (tools.repeatedFailuresWithoutProgress ?? 0) > 0 || (tools.regressionFailures ?? 0) > 0
+    || context.complexity === "complex" || context.scope !== "ordinary" ? "high" : "medium";
+}
+
 function ruleRecommendation(context: RoutingContext): Recommendation {
   const { complexity, previousModel, reason, tools, workType = "unknown" } = context;
   const base = { engine: "rules" as const, evidence: context };
@@ -89,7 +102,7 @@ function ruleRecommendation(context: RoutingContext): Recommendation {
       : repeatedNoProgress > 0 || tools.repeatedFailures > 0
         ? "The same operation or test failed repeatedly without progress."
         : "A test command failed after workspace changes.";
-    return { ...base, tier: "frontier", thinkingLevel: "high", confidence: 0.85, reason: failureReason };
+    return { ...base, tier: "frontier", thinkingLevel: escalationThinking(context), confidence: 0.85, reason: failureReason };
   }
   if (complexity === "complex" || repeatedFileEdits >= 3 || workType === "complex_debugging") {
     const complexReason = repeatedFileEdits >= 3
@@ -169,6 +182,8 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
     + 3 * Number(repeatedFileEdits >= 3 && tools.openFailures === 0)
     + 4 * Number(regressions > 0)
     - 2 * Number(recovery));
+  const escalationFailure = tools.failedTestCommands > 0 || tools.repeatedFailures > 0 || postEditFailure > 0
+    || repeatedNoProgress > 0 || regressions > 0;
   const score = Math.max(0, difficultyScore + continuity);
   const tier = score >= 3 ? "frontier" : "economy";
   const mediumThreshold = routineOrdinary ? 3 : 2;
@@ -189,7 +204,7 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
   return {
     engine: "weighted",
     tier,
-    thinkingLevel: difficultyScore >= 5 ? "high" : difficultyScore >= mediumThreshold ? "medium" : "low",
+    thinkingLevel: difficultyScore >= 5 ? (escalationFailure ? escalationThinking(context) : "high") : difficultyScore >= mediumThreshold ? "medium" : "low",
     confidence: Math.min(0.9, 0.5 + Math.abs(score - 2.5) * 0.1),
     reason: `Score ${score} (frontier threshold 3, difficulty ${difficultyScore}) from ${factors.join(", ")}.`,
     evidence: context,

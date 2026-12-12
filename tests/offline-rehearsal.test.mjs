@@ -10,14 +10,18 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
-const task = join(repo, "harbor_adaptive_experiment/tasks/adaptive_interval_merge");
+const adaptive = ["harbor_adaptive_experiment", "adaptive_interval_merge"];
+const delegating = ["harbor_delegate_experiment", "autonomous_worker_summary"];
 
-function rehearse(t, mode, extraEnv = {}, extensions = []) {
+function rehearse(t, mode, extraEnv = {}, extensions = [], [experiment, name] = adaptive, adjustPolicy = (policy) => policy) {
+  const task = join(repo, experiment, "tasks", name);
   const dir = mkdtempSync(join(tmpdir(), "rehearsal-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const [work, agent] = [join(dir, "work"), join(dir, "agent")];
-  cpSync(join(task, "environment/app"), join(work, "app"), { recursive: true });
-  cpSync(join(task, "environment/tests"), join(work, "tests"), { recursive: true });
+  cpSync(join(task, "environment"), work, { recursive: true });
+  rmSync(join(work, "Dockerfile"));
+  const policyPath = join(dir, "policy.json");
+  writeFileSync(policyPath, JSON.stringify(adjustPolicy(JSON.parse(readFileSync(join(repo, "benchmark-practice-smoke-policy.json"), "utf8")))));
   mkdirSync(agent);
   mkdirSync(join(dir, "ledger")); // the Harbor adapter creates it before the run
   cpSync(join(repo, "benchmark-practice-settings.json"), join(agent, "settings.json"));
@@ -26,7 +30,7 @@ function rehearse(t, mode, extraEnv = {}, extensions = []) {
     google: { type: "api_key", key: "synthetic-offline-key" },
     "openai-codex": { type: "oauth", access: jwt, refresh: "synthetic", accountId: "synthetic", expires: Date.now() + 3_600_000 },
   }), { mode: 0o600 });
-  const manifest = JSON.parse(readFileSync(join(repo, "harbor_adaptive_experiment/manifests/adaptive_interval_merge.json"), "utf8"));
+  const manifest = JSON.parse(readFileSync(join(repo, experiment, "manifests", `${name}.json`), "utf8"));
   delete manifest.workdir;
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
   const [trace, sentLog] = [join(dir, "trace.jsonl"), join(dir, "sent.jsonl")];
@@ -43,7 +47,7 @@ function rehearse(t, mode, extraEnv = {}, extensions = []) {
     HOME: dir, PATH: "/usr/bin:/bin", OFFLINE_STUB_LOG: sentLog,
     ROUTED_HARNESS_MODE: "coding", ROUTED_HARNESS_ENGINE: "weighted", ROUTED_HARNESS_BENCHMARK_MODE: mode,
     ROUTED_HARNESS_HARBOR: "1", ROUTED_HARNESS_HOSTED_CODING: "1", ROUTED_HARNESS_REFERENCE_PROBE: "0",
-    ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json"), ROUTED_HARNESS_POLICY: join(repo, "benchmark-practice-smoke-policy.json"),
+    ROUTED_HARNESS_TASK_MANIFEST: join(dir, "manifest.json"), ROUTED_HARNESS_POLICY: policyPath,
     ROUTED_HARNESS_TRACE: trace, ROUTED_HARNESS_LEDGER_DIR: join(dir, "ledger"), ...extraEnv,
   } });
   const lines = (path) => readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse);
@@ -92,4 +96,64 @@ test("offline rehearsal (fail closed): if the cap cannot be enforced nothing is 
   assert.equal(call.notDispatched, "output_cap_unenforceable");
   assert.equal(call.budgetAfter.unknownCalls, 0);
   assert.equal(records.find((record) => record.type === "task_receipt").status, "blocked");
+});
+
+// ---- Delegation lifecycle through real Pi: a scripted GPT parent calls task_delegate, the child goes to Gemini. ----
+const delegateArgs = (over = {}) => JSON.stringify({ reason: "summarize the operational docs", instructions: "Summarize the invariants and error codes.",
+  context: "", filePaths: ["docs/lease_protocol.md", "docs/retry_policy.md", "docs/failover_runbook.md"], maxOutputTokens: 256, timeoutMs: 15000, ...over });
+const delegation = (t, mode, env = {}, adjust) => {
+  const { run, sent, records } = rehearse(t, mode, { OFFLINE_STUB_DELEGATIONS: "1", OFFLINE_STUB_DELEGATE_ARGS: delegateArgs(), ...env }, [], delegating, adjust);
+  return { run, sent, records, subtasks: records.filter((record) => record.type === "subtask"),
+    availability: records.find((record) => record.type === "delegation_availability"),
+    receipt: records.find((record) => record.type === "task_receipt") };
+};
+
+test("offline rehearsal (delegation): admitted, sent to Gemini in a fresh context, integrated and accounted once", (t) => {
+  const { run, sent, records, subtasks, availability, receipt } = delegation(t, "Best");
+  assert.deepEqual(sent.map((request) => request.host), ["chatgpt.com", "generativelanguage.googleapis.com", "chatgpt.com"], run.stderr);
+  const child = JSON.stringify(sent[1].body);
+  assert.ok(child.includes("ERR_SPLIT_BRAIN_QUORUM") && !child.includes("Fix the cross-module race condition"), "the child sees the files, not the parent conversation");
+  assert.equal(sent[1].body.generationConfig.maxOutputTokens, 256);
+  assert.ok(JSON.stringify(sent[2].body.input).includes("Done."), "the child's text returned to the parent");
+  assert.deepEqual([availability.available, availability.reason], [true, null]);
+  assert.equal(records.filter((record) => record.type === "subtask_admitted").length, 1);
+  assert.equal(subtasks[0].status, "completed");
+  const { statuses, ...counts } = receipt.delegationLifecycle;
+  assert.deepEqual(counts, { available: true, unavailableReason: null, requested: 1, dispatched: 1, completed: 1, failed: 0, rejected: 0 });
+  assert.deepEqual(statuses, { completed: 1 });
+  assert.equal(receipt.accountingComplete, true);
+  assert.equal(receipt.budget.tokens.input, 900 * 3, "parent and child usage are each counted once");
+});
+
+test("offline rehearsal (delegation): a receipt separates never requested, unavailable, rejected and failed", (t) => {
+  const never = rehearse(t, "Best", {}, [], delegating).records.find((record) => record.type === "task_receipt");
+  assert.deepEqual([never.delegationLifecycle.available, never.delegationLifecycle.requested], [true, 0]);
+
+  const pinned = delegation(t, "A");
+  assert.deepEqual([pinned.availability.available, pinned.availability.reason], [false, "benchmark_pinned_disabled"]);
+  assert.deepEqual(pinned.receipt.delegationLifecycle.statuses, { benchmark_pinned_disabled: 1 });
+  assert.ok(pinned.sent.every((request) => request.host === "chatgpt.com"));
+
+  const denied = delegation(t, "Best", { OFFLINE_STUB_DELEGATE_ARGS: delegateArgs({ filePaths: ["../outside.md"] }) });
+  assert.deepEqual(denied.receipt.delegationLifecycle.statuses, { invalid_spec: 1 });
+  const small = delegation(t, "Best", { OFFLINE_STUB_DELEGATE_ARGS: delegateArgs({ filePaths: ["SUMMARY.md"] }) });
+  assert.deepEqual(small.receipt.delegationLifecycle.statuses, { delegation_uneconomical: 1 });
+  for (const result of [denied, small]) {
+    assert.ok(result.sent.every((request) => request.host === "chatgpt.com"), "a rejected delegation sends nothing");
+    assert.equal(result.receipt.delegationLifecycle.rejected, 1);
+  }
+
+  const failed = delegation(t, "Best", { OFFLINE_STUB_CHILD_429: "1" });
+  const life = failed.receipt.delegationLifecycle;
+  assert.deepEqual([life.dispatched, life.completed, life.failed, life.rejected], [1, 0, 1, 0]);
+  assert.equal(failed.receipt.status, "settled", "the parent continues after a failed child");
+});
+
+test("offline rehearsal (delegation): child calls use the provider pacing window and never wait for it", (t) => {
+  const limited = (policy) => ({ ...policy, rateLimits: policy.rateLimits.map((limit) =>
+    limit.provider === "google" ? { ...limit, requestsPerMinute: 1 } : limit) });
+  const { sent, receipt, subtasks } = delegation(t, "Best", { OFFLINE_STUB_DELEGATIONS: "2" }, limited);
+  assert.equal(sent.filter((request) => request.host === "generativelanguage.googleapis.com").length, 1);
+  assert.deepEqual(subtasks.map((record) => record.status), ["completed", "rate_limit_deferred"]);
+  assert.equal(receipt.accountingComplete, true);
 });

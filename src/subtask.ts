@@ -210,6 +210,8 @@ export interface DelegationComparison {
   inlineInputTokens: number | null;
   childProposedCostUsd: number | null;
   returnToParentCostUsd: number | null;
+  /** Parent output spent repeating the child's text, because only the parent can write files or answer the user. */
+  copyBackCostUsd?: number | null;
   delegationTotalUsd: number | null;
   directParentEstimatedUsd: number | null;
   netSavingsUsd: number | null;
@@ -225,6 +227,8 @@ export function compareDelegationEconomics(input: {
   alreadyExposedPaths?: ReadonlySet<string>;
   /** Observed mean output of a child call. The model-chosen cap is a ceiling, not an expectation. */
   expectedOutputTokens?: number | null;
+  /** Documentation and summaries are re-emitted by the parent; extracted facts are only read. Defaults to true. */
+  parentRepeatsResult?: boolean;
 }): DelegationComparison {
   const approved = input.policy.approved;
   if (!approved) {
@@ -273,16 +277,18 @@ export function compareDelegationEconomics(input: {
   const directParentEstimatedUsd = (directInputTokens * input.parentRates.input
     + expectedOutputTokens * input.parentRates.output) / 1e6;
   // Delegating makes the parent write the spec (instructions, context and inline snapshots are parent output)
-  // and then read the child's answer back as input, plus one extra turn that re-reads the parent prefix at cache price.
+  // and then read the child's answer back as input. The extra delegation turn replaces the turn that would have read the
+  // files, so its cached prefix re-read is not added; that makes no difference for files the parent has not read.
   const specWrittenTokens = Math.ceil(inlineBytes / 3);
   const specWriteCostUsd = (specWrittenTokens * input.parentRates.output) / 1e6;
   const returnToParentCostUsd = (expectedOutputTokens * input.parentRates.input) / 1e6 + specWriteCostUsd;
-  const delegationTotalUsd = childProposedCostUsd + returnToParentCostUsd;
+  const copyBackCostUsd = input.parentRepeatsResult === false ? 0 : (expectedOutputTokens * input.parentRates.output) / 1e6;
+  const delegationTotalUsd = childProposedCostUsd + returnToParentCostUsd + copyBackCostUsd;
   const netSavingsUsd = directParentEstimatedUsd - delegationTotalUsd;
   if (input.parentModel.tier === "economy" && approved.model.tier === "economy" && directInputTokens < 4096) {
     return {
       economical: false, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
-      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, copyBackCostUsd, delegationTotalUsd,
       directParentEstimatedUsd, netSavingsUsd,
       reason: "parent is already on the economy tier with lower marginal cost than cold delegation",
     };
@@ -290,7 +296,7 @@ export function compareDelegationEconomics(input: {
   if (netSavingsUsd <= 0) {
     return {
       economical: false, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
-      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+      inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, copyBackCostUsd, delegationTotalUsd,
       directParentEstimatedUsd, netSavingsUsd,
       reason: alreadyExposedFileRefs > 0 && avoidedBytes === 0
         ? "referenced files were already exposed in parent context; direct execution is estimated cheaper or equal"
@@ -299,7 +305,7 @@ export function compareDelegationEconomics(input: {
   }
   return {
     economical: true, avoidedParentInputTokens, avoidedParentInputUsd, alreadyExposedFileRefs,
-    inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, delegationTotalUsd,
+    inlineInputTokens, childProposedCostUsd, returnToParentCostUsd, copyBackCostUsd, delegationTotalUsd,
     directParentEstimatedUsd, netSavingsUsd,
     reason: "fresh-context economy delegation saves estimated cost relative to direct parent execution",
   };
