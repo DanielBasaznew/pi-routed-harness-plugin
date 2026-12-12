@@ -13,6 +13,16 @@ export interface PolicyModel {
   tier: Tier;
 }
 
+export interface ClassifierPolicyConfig {
+  provider?: string;
+  id?: string;
+  strict?: boolean;
+  timeoutMs?: number;
+  allowUnknownScope?: boolean;
+  allowSensitiveScope?: boolean;
+  rateCard?: RateCard;
+}
+
 export interface PolicyConfig {
   version: string;
   models: PolicyModel[];
@@ -24,6 +34,7 @@ export interface PolicyConfig {
   latencyTargetMs: number | null;
   rateCards: RateCard[];
   latencyBaselines: (ModelRef & { thinkingLevel: ModelThinkingLevel; estimatedMs: number; samples: number })[];
+  classifier?: ClassifierPolicyConfig;
 }
 
 export interface PreDispatchEvidence {
@@ -151,6 +162,45 @@ export function parsePolicy(value: unknown): PolicyConfigState {
     latencyBaselines.push({ provider: item.provider, id: item.id, thinkingLevel: item.thinkingLevel,
       estimatedMs: item.estimatedMs, samples: item.samples });
   }
+  let classifier: ClassifierPolicyConfig | undefined;
+  if (value.classifier !== undefined) {
+    if (!record(value.classifier)) return { error: "policy_invalid" };
+    const rawClassifier = value.classifier;
+    if (rawClassifier.provider !== undefined && (typeof rawClassifier.provider !== "string" || !/^[\w.-]+$/.test(rawClassifier.provider))) {
+      return { error: "policy_invalid" };
+    }
+    if (rawClassifier.id !== undefined && (typeof rawClassifier.id !== "string" || !/^\S+$/.test(rawClassifier.id))) {
+      return { error: "policy_invalid" };
+    }
+    if (rawClassifier.timeoutMs !== undefined && (!Number.isSafeInteger(rawClassifier.timeoutMs)
+      || (rawClassifier.timeoutMs as number) < 50 || (rawClassifier.timeoutMs as number) > 10_000)) {
+      return { error: "policy_invalid" };
+    }
+    if (rawClassifier.allowUnknownScope !== undefined && typeof rawClassifier.allowUnknownScope !== "boolean") {
+      return { error: "policy_invalid" };
+    }
+    if (rawClassifier.allowSensitiveScope !== undefined && typeof rawClassifier.allowSensitiveScope !== "boolean") {
+      return { error: "policy_invalid" };
+    }
+    if (rawClassifier.strict !== undefined && typeof rawClassifier.strict !== "boolean") {
+      return { error: "policy_invalid" };
+    }
+    let classifierRateCard: RateCard | undefined;
+    if (rawClassifier.rateCard !== undefined) {
+      const parsedCard = parseRateCard(rawClassifier.rateCard);
+      if (!parsedCard) return { error: "policy_invalid" };
+      classifierRateCard = parsedCard;
+    }
+    classifier = {
+      ...(typeof rawClassifier.provider === "string" ? { provider: rawClassifier.provider } : {}),
+      ...(typeof rawClassifier.id === "string" ? { id: rawClassifier.id } : {}),
+      ...(typeof rawClassifier.strict === "boolean" ? { strict: rawClassifier.strict } : {}),
+      ...(typeof rawClassifier.timeoutMs === "number" ? { timeoutMs: rawClassifier.timeoutMs } : {}),
+      ...(typeof rawClassifier.allowUnknownScope === "boolean" ? { allowUnknownScope: rawClassifier.allowUnknownScope } : {}),
+      ...(typeof rawClassifier.allowSensitiveScope === "boolean" ? { allowSensitiveScope: rawClassifier.allowSensitiveScope } : {}),
+      ...(classifierRateCard ? { rateCard: classifierRateCard } : {}),
+    };
+  }
   return {
     config: {
       version: value.version,
@@ -167,6 +217,7 @@ export function parsePolicy(value: unknown): PolicyConfigState {
       latencyTargetMs: value.latencyTargetMs as number | null,
       rateCards,
       latencyBaselines,
+      ...(classifier ? { classifier } : {}),
     },
   };
 }
@@ -325,8 +376,11 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     return block("pre_dispatch_conflict", `No quality-eligible choice passes the compatibility, switching, budget, and latency checks.${detail}`);
   }
   const stay = checked.find((entry) => entry.key === previousKey && !entry.rejectedBy.length);
+  const horizonOrSingleSavings = (economics: ReturnType<typeof compareCalls> | undefined) =>
+    economics?.horizon ? economics.horizon.netSavingsUsd : (economics?.netSavingsUsd ?? null);
   if (chosen.key !== previousKey && previousKey !== null) {
-    if (stay && chosen.savings! <= 0) {
+    const switchSavings = horizonOrSingleSavings(chosen.assessment?.economics);
+    if (stay && (switchSavings === null || switchSavings <= 0)) {
       chosen.rejectedBy.push("stay_cheaper_or_equal");
       chosen = stay;
       rules.push("stay_cheaper_or_equal");
@@ -337,9 +391,10 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
   // Retain warm (model, thinkingLevel) when a discretionary effort reduction would lose reuse without positive net savings.
   const stayEconomics = chosen.assessment?.economics.stay;
   const warmStay = Boolean(stayEconomics && stayEconomics.tokens.cacheRead > 0);
+  const effortSavings = horizonOrSingleSavings(chosen.assessment?.economics);
   if (!pin && previousKey !== null && chosen.key === previousKey && previousThinking !== null && !escalationFailure
     && levels.indexOf(chosen.choice.thinkingLevel) < levels.indexOf(previousThinking)
-    && warmStay && typeof chosen.savings === "number" && Number.isFinite(chosen.savings) && chosen.savings <= 0) {
+    && warmStay && typeof effortSavings === "number" && Number.isFinite(effortSavings) && effortSavings <= 0) {
     const runtime = available.get(previousKey);
     const stayEffortEligible = Boolean(runtime?.thinkingLevels.includes(previousThinking)
       && levels.indexOf(previousThinking) >= levels.indexOf(minimumThinking));

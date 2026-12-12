@@ -406,3 +406,70 @@ test("Stage 3B: effort-specific output estimates refine savings comparisons with
   assert.equal(tightBlocked.status, "blocked");
   assert.ok(tightBlocked.evidence.preDispatch[0].rejectedBy.includes("budget_exceeded"));
 });
+
+test("Stage 4 policy uses horizon payback when turns allow while keeping conservative budget and escalation separate", () => {
+  const frontierCard = {
+    model: "test/frontier", source: "synthetic", input: 10, output: 15, cacheRead: 1, cacheWrite: 12,
+    cacheMode: "read", ttlMs: 300000, outputTokens: 200,
+  };
+  const econCard = {
+    model: "test/economy", source: "synthetic", input: 2.5, output: 1, cacheRead: 0.1, cacheWrite: 0,
+    cacheMode: "read", ttlMs: 300000, outputTokens: 200,
+  };
+  const rateCards = [econCard, frontierCard];
+  const cfg = parsePolicy({
+    ...config, taskCostCeilingUsd: 0.5, latencyTargetMs: 100, rateCards,
+  });
+  const longPrefix = projectPrefix([{ content: "h".repeat(12_000) }]);
+  const warmCache = { target: { model: "test/frontier", thinking: "medium" }, prefix: longPrefix, observedAt: 10, reusableTokens: 4000 };
+  const econRec = { tier: "economy", thinkingLevel: "low", engine: "weighted", reason: "routine", factors: [] };
+  const evalWithTurns = (remainingTurns) => evaluatePolicy({
+    configState: cfg, recommendation: econRec, reason: "continuation",
+    previousModel: frontier, previousThinkingLevel: "medium",
+    trustedPaths: ["app/index.js"],
+    tools: { ...tools, recoveredTestCommands: 1 },
+    availableModels,
+    assess(model, thinking) {
+      const target = { model: `test/${model.id}`, thinking };
+      const card = rateCards.find((r) => r.model === target.model);
+      const stay = estimateCall({ model: "test/frontier", thinking: "medium" }, longPrefix, warmCache, frontierCard, 20);
+      const proposed = estimateCall(target, longPrefix, warmCache, card, 20);
+      return {
+        economics: compareCalls(stay, proposed, card, frontierCard, { remainingTurns }),
+        budget: new TaskBudget().snapshot(0.5),
+        latency: { estimatedMs: 20, samples: 1, method: "median_same_model_and_effort" },
+      };
+    },
+  });
+
+  // 1-step horizon: cold switch into high cold input ($2.5/M) loses to warm frontier ($1/M cacheRead) -> stay.
+  const oneLeft = evalWithTurns(1);
+  assert.equal(oneLeft.approved.model.id, "frontier");
+  assert.ok(oneLeft.rules.includes("stay_cheaper_or_equal"));
+
+  // 4-step horizon: amortizes cold prefix over warm economy follow-ups -> switches to economy.
+  const fourLeft = evalWithTurns(4);
+  assert.equal(fourLeft.approved.model.id, "economy");
+  assert.ok(fourLeft.rules.includes("switch_expected_savings"));
+
+  // Hard conservative 1-step budget still blocks even when horizon net savings is positive.
+  const lowBudgetCfg = parsePolicy({ ...config, taskCostCeilingUsd: 0.008, latencyTargetMs: 100, rateCards });
+  const budgetBlocked = evaluatePolicy({
+    configState: lowBudgetCfg, recommendation: econRec, reason: "continuation",
+    previousModel: frontier, previousThinkingLevel: "medium",
+    trustedPaths: ["app/index.js"], tools, availableModels,
+    assess(model, thinking) {
+      const target = { model: `test/${model.id}`, thinking };
+      const card = rateCards.find((r) => r.model === target.model);
+      const stay = estimateCall({ model: "test/frontier", thinking: "medium" }, longPrefix, warmCache, frontierCard, 20);
+      const proposed = estimateCall(target, longPrefix, warmCache, card, 20);
+      return {
+        economics: compareCalls(stay, proposed, card, frontierCard, { remainingTurns: 4 }),
+        budget: new TaskBudget().snapshot(0.008),
+        latency: { estimatedMs: 20, samples: 1, method: "median_same_model_and_effort" },
+      };
+    },
+  });
+  assert.equal(budgetBlocked.status, "blocked");
+  assert.ok(budgetBlocked.evidence.preDispatch.every((p) => p.rejectedBy.includes("budget_exceeded")));
+});

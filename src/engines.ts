@@ -1,6 +1,6 @@
 export type Tier = "economy" | "frontier";
 export type RoutingReason = "user" | "continuation" | "retry" | "direct";
-export type EngineId = "rules" | "weighted";
+export type EngineId = "rules" | "weighted" | "jev";
 export type TrustedScopeClass = "ordinary" | "sensitive" | "unknown";
 
 export type FailurePhase =
@@ -44,6 +44,7 @@ export interface RoutingContext {
     testTools?: number;
     editedFiles?: number;
     repeatedFileEdits?: number;
+    validationFailures?: number;
   };
   diagnostics?: {
     phase: FailurePhase | "none";
@@ -156,16 +157,19 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
   const regressions = tools.regressionFailures ?? 0;
   const envFailures = tools.environmentFailures ?? 0;
   const repeatedFileEdits = tools.repeatedFileEdits ?? 0;
+  const validationFailures = tools.validationFailures ?? 0;
   const sensitiveWork = workType === "sensitive" || context.scope === "sensitive";
   const recovery = (workType === "verification_recovery" || tools.recoveredTestCommands > 0)
     && tools.openFailures === 0 && preEditRepro === 0;
+  // Model continuity can retain frontier tier across an unfinished task without escalating thinking effort by itself.
   const continuity = reason !== "user" && previousModel?.tier === "frontier" && !context.previousFloorOverride ? 1 : 0;
-  const score = Math.max(0, complexityScore + Math.min(tools.openFailures, 2)
+  const difficultyScore = Math.max(0, complexityScore + Math.min(tools.openFailures, 2)
     + 3 * Number(tools.failedTestCommands > 0 || postEditFailure > 0)
     + 2 * Number(tools.repeatedFailures > 0 || repeatedNoProgress > 0)
     + 3 * Number(repeatedFileEdits >= 3 && tools.openFailures === 0)
     + 4 * Number(regressions > 0)
-    + continuity - 2 * Number(recovery));
+    - 2 * Number(recovery));
+  const score = Math.max(0, difficultyScore + continuity);
   const tier = score >= 3 ? "frontier" : "economy";
   const mediumThreshold = routineOrdinary ? 3 : 2;
   const factors = [`${complexity} scope`];
@@ -176,6 +180,7 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
   if (tools.failedTestCommands || postEditFailure) factors.push("failing post-edit test commands");
   if (tools.repeatedFailures || repeatedNoProgress) factors.push("repeated failures without progress");
   if (repeatedFileEdits >= 3) factors.push("repeated edits without passing verification");
+  if (validationFailures) factors.push("tool validation failures");
   if (regressions) factors.push("newly introduced test regressions");
   if (preEditRepro) factors.push("initial pre-edit reproduction failure");
   if (envFailures) factors.push("environment failure");
@@ -184,9 +189,9 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
   return {
     engine: "weighted",
     tier,
-    thinkingLevel: score >= 5 ? "high" : score >= mediumThreshold ? "medium" : "low",
+    thinkingLevel: difficultyScore >= 5 ? "high" : difficultyScore >= mediumThreshold ? "medium" : "low",
     confidence: Math.min(0.9, 0.5 + Math.abs(score - 2.5) * 0.1),
-    reason: `Score ${score} (frontier threshold 3) from ${factors.join(", ")}.`,
+    reason: `Score ${score} (frontier threshold 3, difficulty ${difficultyScore}) from ${factors.join(", ")}.`,
     evidence: context,
     score,
   };
@@ -195,10 +200,11 @@ function weightedRecommendation(context: RoutingContext): Recommendation {
 const engines: Record<EngineId, RoutingEngine> = {
   rules: { id: "rules", recommend: ruleRecommendation },
   weighted: { id: "weighted", recommend: weightedRecommendation },
+  jev: { id: "jev", recommend: (context) => ({ ...weightedRecommendation(context), engine: "jev" }) },
 };
 
 export function selectEngine(setting: string | undefined): RoutingEngine | undefined {
   if (setting === undefined) return undefined;
-  if (setting === "rules" || setting === "weighted") return engines[setting];
-  throw new Error("ROUTED_HARNESS_ENGINE must be rules or weighted");
+  if (setting === "rules" || setting === "weighted" || setting === "jev") return engines[setting];
+  throw new Error("ROUTED_HARNESS_ENGINE must be rules, weighted, or jev");
 }

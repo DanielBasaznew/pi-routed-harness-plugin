@@ -75,7 +75,7 @@ test("the engines can give different advice from the same input", () => {
   assert.equal(selectEngine("rules").recommend(input).tier, "frontier");
   assert.equal(selectEngine("weighted").recommend(input).tier, "economy");
   assert.equal(selectEngine(undefined), undefined);
-  assert.throws(() => selectEngine("typo"), /must be rules or weighted/);
+  assert.throws(() => selectEngine("typo"), /must be rules, weighted, or jev/);
 });
 
 test("config swaps shadow recommendations through the same Pi extension without changing dispatch", (t) => {
@@ -439,5 +439,68 @@ for (const id of ["rules", "weighted"]) {
       economy, frontier, false, 0, "unknown",
     );
     assert.equal(opaqueCtx.workType, "unknown");
+  });
+
+  test(`${id} separates model continuity from difficulty, tracks validation failures cleanly, and refines recovery`, () => {
+    const complexPrompt = prompt("Fix complex race condition across multiple files with careful architecture.");
+    const contCtx = buildRoutingContext({
+      reason: "continuation",
+      previous: { model: frontier },
+      messages: [
+        complexPrompt,
+        { role: "assistant", content: [{ type: "toolCall", id: "r1", name: "task_read", arguments: { path: "app.js" } }] },
+        { role: "toolResult", toolCallId: "r1", isError: false },
+      ],
+    }, economy, frontier, false, 0, "ordinary");
+    const contAdvice = engine.recommend(contCtx);
+    assert.equal(contAdvice.tier, "frontier");
+    assert.equal(contAdvice.thinkingLevel, "medium");
+
+    // Repeated validation_error outcomes do not inflate openFailures or trigger frontier escalation.
+    const valErrResult = (id) => ({
+      role: "toolResult", toolCallId: id, isError: true,
+      details: { outcome: { category: "validation_error", tool: "task_patch", executed: false } },
+    });
+    const validationCtx = buildRoutingContext({
+      reason: "continuation",
+      previous: { model: economy },
+      messages: [
+        prompt("Update formatting helper"),
+        taskPatchCall("p1"), valErrResult("p1"),
+        taskPatchCall("p2"), valErrResult("p2"),
+      ],
+    }, economy, frontier, false, 0, "ordinary");
+    assert.equal(validationCtx.tools.validationFailures, 2);
+    assert.equal(validationCtx.tools.openFailures, 0);
+    assert.equal(validationCtx.tools.repeatedFailures, 0);
+    assert.equal(engine.recommend(validationCtx).tier, "economy");
+    assert.equal(engine.recommend(validationCtx).thinkingLevel, "low");
+
+    // Post-repro ordinary edit classifies as straightforward_implementation; recovery beats complex prompt keywords.
+    const postReproEditCtx = buildRoutingContext({
+      reason: "continuation",
+      previous: { model: economy },
+      messages: [
+        prompt("Fix interval bug"),
+        taskTestCall("t0", "unit"),
+        taskTestResult("t0", true, { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 0, phase: "pre_edit_reproduction" }),
+        taskPatchCall("p3"), taskPatchResult("p3", 1),
+      ],
+    }, economy, frontier, false, 1, "ordinary");
+    assert.equal(postReproEditCtx.workType, "straightforward_implementation");
+
+    const complexRecoveredCtx = buildRoutingContext({
+      reason: "continuation",
+      previous: { model: frontier },
+      messages: [
+        complexPrompt,
+        taskTestCall("t1", "unit"),
+        taskTestResult("t1", true, { category: "execution_failed", tool: "task_test", executed: true, testName: "unit", exitCode: 1, workspaceRevision: 0, phase: "pre_edit_reproduction" }),
+        taskPatchCall("p4"), taskPatchResult("p4", 1),
+        taskTestCall("t2", "unit"),
+        taskTestResult("t2", false, { category: "passed", tool: "task_test", executed: true, testName: "unit", exitCode: 0, workspaceRevision: 1 }),
+      ],
+    }, economy, frontier, false, 1, "ordinary");
+    assert.equal(complexRecoveredCtx.workType, "verification_recovery");
   });
 }

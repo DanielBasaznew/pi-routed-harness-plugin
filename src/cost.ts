@@ -115,13 +115,104 @@ export function estimateCall(
 
 export type CallEstimate = ReturnType<typeof estimateCall>;
 
-export function compareCalls(stay: CallEstimate, proposed: CallEstimate, rates?: RateCard) {
+export const MAX_FORECAST_HORIZON = 4;
+
+export interface TaskHorizonInput {
+  remainingTurns?: number | null;
+  observedCalls?: number;
+  observedRetries?: number;
+}
+
+export interface HorizonForecast {
+  maxForecastTurns: number;
+  observedRemainingTurns: number | null;
+  horizonCalls: number;
+  stayCostUsd: number;
+  proposedCostUsd: number;
+  netSavingsUsd: number;
+  breakEvenCalls: number | null;
+  retryOverheadMultiplier: number;
+  assumptions: string[];
+  uncertainty: string;
+}
+
+export function forecastHorizon(
+  stay: CallEstimate,
+  stayRates: RateCard | undefined,
+  proposed: CallEstimate,
+  proposedRates: RateCard | undefined,
+  horizon?: TaskHorizonInput,
+): HorizonForecast | null {
+  if (!stay || !proposed || !stayRates || !proposedRates) return null;
+  const rawRemaining = horizon?.remainingTurns ?? null;
+  const horizonCalls = typeof rawRemaining === "number" && Number.isSafeInteger(rawRemaining) && rawRemaining >= 1
+    ? Math.min(MAX_FORECAST_HORIZON, rawRemaining)
+    : 1;
+  const observedCalls = Math.max(0, horizon?.observedCalls ?? 0);
+  const observedRetries = Math.max(0, horizon?.observedRetries ?? 0);
+  const retryOverheadMultiplier = observedCalls > 0 && observedRetries > 0
+    ? Number((1 + Math.min(0.5, observedRetries / Math.max(2, observedCalls))).toFixed(4))
+    : 1;
+  const warmStepCost = (estimate: NonNullable<CallEstimate>, rates: RateCard) => {
+    const warmInputRate = rates.cacheMode === "none" ? rates.input : rates.cacheRead;
+    return (estimate.prefixTokens * warmInputRate + estimate.tokens.output * rates.output) / 1e6;
+  };
+  let stayCostUsd = 0;
+  let proposedCostUsd = 0;
+  let breakEvenCalls: number | null = null;
+  for (let step = 1; step <= horizonCalls; step++) {
+    const stayStep = (step === 1 ? stay.cost.totalUsd : warmStepCost(stay, stayRates)) * retryOverheadMultiplier;
+    const proposedStep = (step === 1 ? proposed.cost.totalUsd : warmStepCost(proposed, proposedRates)) * retryOverheadMultiplier;
+    stayCostUsd += stayStep;
+    proposedCostUsd += proposedStep;
+    if (breakEvenCalls === null && stayCostUsd - proposedCostUsd > 0) {
+      breakEvenCalls = step;
+    }
+  }
+  const assumptions = [
+    `bounded_horizon_max_${MAX_FORECAST_HORIZON}_calls`,
+    "constant_prefix_size_across_horizon",
+    stay.outputTokenBasis === "rate_card_thinking_level_estimate"
+    || proposed.outputTokenBasis === "rate_card_thinking_level_estimate"
+      ? "effort_specific_output_estimates" : "rate_card_default_output_tokens",
+  ];
+  if (stayRates.cacheMode !== "none" || proposedRates.cacheMode !== "none") {
+    assumptions.push("warm_cache_assumed_within_ttl");
+  }
+  if (retryOverheadMultiplier > 1) {
+    assumptions.push("observed_retry_overhead_applied");
+  }
+  return {
+    maxForecastTurns: MAX_FORECAST_HORIZON,
+    observedRemainingTurns: rawRemaining,
+    horizonCalls,
+    stayCostUsd,
+    proposedCostUsd,
+    netSavingsUsd: stayCostUsd - proposedCostUsd,
+    breakEvenCalls,
+    retryOverheadMultiplier,
+    assumptions,
+    uncertainty: "non_binding_forecast_separate_from_conservative_budget_admission",
+  };
+}
+
+export function compareCalls(
+  stay: CallEstimate,
+  proposed: CallEstimate,
+  rates?: RateCard,
+  stayRates?: RateCard,
+  horizon?: TaskHorizonInput,
+) {
   const lostReadTokens = stay && proposed ? Math.max(0, stay.tokens.cacheRead - proposed.tokens.cacheRead) : null;
   const cacheLossUsd = lostReadTokens !== null && rates && rates.cacheMode !== "none"
     ? lostReadTokens * Math.max(0, (rates.cacheMode === "write" ? rates.cacheWrite : rates.input) - rates.cacheRead) / 1e6
     : null;
-  return { stay, proposed, lostReadTokens, cacheLossUsd,
-    netSavingsUsd: stay && proposed ? stay.cost.totalUsd - proposed.cost.totalUsd : null };
+  const horizonForecast = horizon ? forecastHorizon(stay, stayRates, proposed, rates, horizon) : null;
+  return {
+    stay, proposed, lostReadTokens, cacheLossUsd,
+    netSavingsUsd: stay && proposed ? stay.cost.totalUsd - proposed.cost.totalUsd : null,
+    ...(horizonForecast ? { horizon: horizonForecast } : {}),
+  };
 }
 
 export interface LatencyEstimate { estimatedMs: number; samples: number; method: "median_same_model_and_effort" | "operator_measured" }

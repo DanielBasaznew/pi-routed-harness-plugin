@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compareCalls, estimateCall, LatencyHistory, parseRateCard, projectPrefix, TaskBudget } from "../src/cost.ts";
+import { compareCalls, estimateCall, forecastHorizon, LatencyHistory, MAX_FORECAST_HORIZON, parseRateCard, projectPrefix, TaskBudget } from "../src/cost.ts";
 import { selectEngine } from "../src/engines.ts";
 import { evaluatePolicy, parsePolicy } from "../src/policy.ts";
 import { ScopeTracker } from "../src/scope.ts";
@@ -215,4 +215,38 @@ test("optional outputTokensByThinking parses safely, compares effort costs clean
   // Conservative cold bound never shrinks below default outputTokens * upperOutput even for low effort.
   assert.ok(lowEst.modeledColdCostUsd >= (lowEst.prefixTokens * 12 + 512 * 10) / 1e6 - 1e-15);
   assert.ok(compareCalls(medEst, lowEst, withEfforts).netSavingsUsd !== 0);
+});
+
+test("Stage 4 forecastHorizon bounds remaining turns, models break-even, and applies retry overhead", () => {
+  const stayWarm = estimateCall(current, prefix, warm, synthetic, 20);
+  const coldNextRate = { ...cheaper, cacheMode: "write", cacheWrite: 1.8, input: 1.8, cacheRead: 0.01, output: 0.2, outputTokens: 50 };
+  const switchCold = estimateCall(next, prefix, warm, coldNextRate, 20);
+
+  // High initial switch cost loses on 1 remaining turn, but pays back over bounded 4-turn horizon.
+  const oneTurn = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, { remainingTurns: 1 });
+  const multiTurn = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, { remainingTurns: 12 });
+  assert.ok(oneTurn && multiTurn);
+  assert.equal(oneTurn.horizonCalls, 1);
+  assert.ok(oneTurn.netSavingsUsd < 0);
+  assert.equal(oneTurn.breakEvenCalls, null);
+  assert.equal(multiTurn.maxForecastTurns, MAX_FORECAST_HORIZON);
+  assert.equal(multiTurn.horizonCalls, MAX_FORECAST_HORIZON);
+  assert.equal(multiTurn.observedRemainingTurns, 12);
+  assert.ok(multiTurn.netSavingsUsd > 0);
+  assert.ok(multiTurn.breakEvenCalls !== null && multiTurn.breakEvenCalls > 1 && multiTurn.breakEvenCalls <= 4);
+  assert.equal(multiTurn.uncertainty, "non_binding_forecast_separate_from_conservative_budget_admission");
+  assert.ok(multiTurn.assumptions.includes("bounded_horizon_max_4_calls"));
+
+  // Observed retries boundedly lift retryOverheadMultiplier up to 1.5x.
+  const withRetries = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, {
+    remainingTurns: 4, observedCalls: 4, observedRetries: 1,
+  });
+  const cappedRetries = forecastHorizon(stayWarm, synthetic, switchCold, coldNextRate, {
+    remainingTurns: 4, observedCalls: 2, observedRetries: 10,
+  });
+  assert.equal(withRetries.retryOverheadMultiplier, 1.25);
+  assert.ok(withRetries.assumptions.includes("observed_retry_overhead_applied"));
+  assert.equal(cappedRetries.retryOverheadMultiplier, 1.5);
+  const compared = compareCalls(stayWarm, switchCold, coldNextRate, synthetic, { remainingTurns: 4 });
+  assert.equal(compared.horizon.horizonCalls, 4);
 });

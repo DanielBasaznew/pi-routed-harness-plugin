@@ -45,7 +45,8 @@ function getOutcomeObject(message: { details?: unknown }): ToolOutcomeRecord | u
 function readToolOutcome(message: { details?: unknown; content?: unknown }) {
   const details = getOutcomeObject(message);
   if (details && typeof details === "object") {
-    if (details.category === "policy_rejected" || details.category === "validation_error") return "rejected" as const;
+    if (details.category === "policy_rejected") return "policy_rejected" as const;
+    if (details.category === "validation_error") return "validation_error" as const;
     if (details.category === "runtime_limit") return "runtime_limit" as const;
     if (details.category === "execution_failed") return "execution_failed" as const;
   }
@@ -54,7 +55,7 @@ function readToolOutcome(message: { details?: unknown; content?: unknown }) {
       ? String((part as { text?: unknown }).text ?? "") : "")).join(" ").trim()
     : "";
   if (text.startsWith("Coding task test is not allowed.") || text.startsWith("Coding mode permits only its workspace tools.")) {
-    return "rejected" as const;
+    return "policy_rejected" as const;
   }
   if (text.startsWith("Sandboxed test could not run or exceeded its time or output limit.")) {
     return "runtime_limit" as const;
@@ -101,6 +102,7 @@ export function buildRoutingContext(
   let latestAction: ToolAction | "none" = "none";
   let workspaceRevision = 0;
   let environmentFailures = 0;
+  let validationFailures = 0;
   let latestPhase: FailurePhase | "none" = "none";
   let latestFingerprint: string | null = null;
 
@@ -144,7 +146,12 @@ export function buildRoutingContext(
 
       if (message.isError) {
         const classification = readToolOutcome(message);
-        if (classification === "rejected") continue;
+        if (classification === "policy_rejected") continue;
+        if (classification === "validation_error") {
+          validationFailures += 1;
+          latestAction = call?.action ?? "other";
+          continue;
+        }
         if (call?.action === "explore") readTools += 1;
         else if (call?.action === "edit") editTools += 1;
         else if (call?.test) testTools += 1;
@@ -253,16 +260,20 @@ export function buildRoutingContext(
   let workType: WorkType = "unknown";
   if (trustedScope === "sensitive") {
     workType = "sensitive";
-  } else if (hasEscalationFailure || complexity === "complex" || repeatedFileEdits >= 3) {
+  } else if (hasEscalationFailure || repeatedFileEdits >= 3) {
     workType = "complex_debugging";
   } else if (preEditReproductionFailures === 0
-    && (recoveredTestCommands > 0 || (editTools > 0 && latestAction === "test"))) {
+    && ((recoveredTestCommands > 0 && openFailures === 0)
+      || (complexity !== "complex" && editTools > 0 && latestAction === "test"))) {
     workType = "verification_recovery";
-  } else if (request.reason !== "user" && results > 0 && preEditReproductionFailures === 0) {
-    if (editTools === 0 && readTools > 0 && latestAction === "explore") {
+  } else if (complexity === "complex") {
+    workType = "complex_debugging";
+  } else if (request.reason !== "user" && results > 0) {
+    if (editTools === 0 && readTools > 0 && latestAction === "explore" && preEditReproductionFailures === 0) {
       workType = "routine_exploration";
-    } else if (editTools > 0 && latestAction === "edit" && trustedScope === "ordinary"
-      && editedFiles.size <= 2 && repeatedFileEdits < 3) {
+    } else if (editTools > 0 && trustedScope === "ordinary"
+      && editedFiles.size <= 2 && repeatedFileEdits < 3
+      && (latestAction === "edit" || (workspaceRevision > 0 && preEditReproductionFailures > 0))) {
       workType = "straightforward_implementation";
     } else if (docSummaryTask.test(task)) {
       workType = "summarization_documentation";
@@ -304,6 +315,7 @@ export function buildRoutingContext(
       testTools,
       editedFiles: editedFiles.size,
       repeatedFileEdits,
+      validationFailures,
     },
     diagnostics: {
       phase: latestPhase,
