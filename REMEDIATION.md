@@ -35,3 +35,6 @@ Six trials, all with complete accounting. A passed 2/2 for $0.0470, B 1/2 for $0
 | Delegated calls bypassed provider pacing | Code path had no pacer call | Fixed |
 | Monitor lost its report on Ctrl+C and had no total spend limit | Code path | Fixed |
 | Pytest sandbox runner had never been tested here | Test skipped since it was written | Verified, passes |
+
+## Relation to the first official evaluation
+The official trials ran on `76a1475` before this work began ([evidence/official-76a1475](evidence/official-76a1475/README.md)). These changes were made with those results known to the project, and some address the same failures. They must not be presented as untouched by held-out results.

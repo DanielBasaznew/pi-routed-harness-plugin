@@ -1,6 +1,6 @@
 # Claims
 
-Confidence is for the statement as written. Claims about the held-out tasks belong here only after `RESULTS.md` exists.
+Confidence is for the statement as written. The first official run files were lost, so no claim here rests on them with high confidence ([evidence/official-76a1475](evidence/official-76a1475/README.md)).
 
 | Claim | Confidence | Evidence | Where it stops |
 |---|---|---|---|
@@ -11,4 +11,4 @@ Confidence is for the statement as written. Claims about the held-out tasks belo
 | A compaction clears every cache assumption | Medium | `src/index.ts` (`session_compact`), tests | No compaction happened in a live run |
 | The output cap reaches the request that both real Pi adapters build | High | `tests/output-cap.test.mjs`, `tests/offline-rehearsal.test.mjs` | Enforcement by the provider is not shown |
 | A delegated subtask gets only its specification and is accounted once | High offline | `tests/offline-rehearsal.test.mjs` | Network replaced; not repeated live on this version |
-| Routing saves money compared with always using the frontier model | **Not supported** | `REMEDIATION.md`: Best cost 28.7% more in practice | Two tasks, one attempt each |
+| Routing saves money compared with always using the frontier model | **Not supported** | `REMEDIATION.md`: Best cost 28.7% more in practice. In the first official evaluation it cost 12.5% less at the same 1/5 passes, with no model switch | Practice: two tasks. Official: effort changes only, and the raw files are lost |

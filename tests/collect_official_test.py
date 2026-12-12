@@ -74,6 +74,7 @@ class Collect(unittest.TestCase):
         text = (self.out / "RESULTS.md").read_text()
         # B spent 2 x $0.000565 for one pass.
         self.assertIn("| B: Gemini 3.5 Flash-Lite, low | 1/2 | $0.00113 |", text)
+        self.assertIn("evidence/official-76a1475/README.md", text)
         self.assertIn("Total reference cost: Best was **worse than** A", text)
         self.assertEqual(len(list((self.out / "runs").glob("*/*/benchmark-summary.json"))), 6)
         last = json.loads((self.out / "traces/t1.jsonl").read_text().splitlines()[-1])

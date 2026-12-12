@@ -39,6 +39,8 @@ All five Harbor task packages are cached outside Git under `~/.cache/harbor/held
 - **No implementation blocker** for official evaluation of `A`, `B`, and `Best` (`weighted`).
 - **Runtime execution risks:** (1) Codex OAuth expiry across long multi-task batches — refresh Codex OAuth (`pi` login) immediately before launch; (2) no batch `--resume` in `scripts/harbor-benchmark.py` (`0700` fresh `--jobs-dir` required) — run `A`, `B`, `Best` cleanly per mode (or per task if desired).
 
+> **Update, 2026-12-12:** the evaluation below was completed on `76a1475`, but its `/tmp` output was lost when WSL restarted ([evidence/official-76a1475](evidence/official-76a1475/README.md)). Do not write evidence to `/tmp` again, and do not start another official run without a decision on whether it is allowed.
+
 ## Exact Next Action (Private Terminal Official Evaluation)
 
 Verify refreshed Codex OAuth and `GEMINI_API_KEY` in the private terminal (`staged_private_auth` stages `/dev/shm` auth automatically when `--credential-file` is omitted), then execute `A`, `B`, and `Best` (`--engine weighted`) into fresh `/tmp/heldout-run-{A,B,Best}` directories using `--ids HELDOUT.md --tasks ~/.cache/harbor/heldout-tasks --manifests harbor_heldout/manifests --policy benchmark-tuning-policy.json --execute`, and record results/analysis in `runs/`, `traces/`, `RESULTS.md`, `FAILURES.md`, `CLAIMS.md`, `KNOWN_GAPS.md`, and `MEMO.md`.

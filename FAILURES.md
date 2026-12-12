@@ -1,6 +1,6 @@
 # Failures
 
-Failures of this plugin seen in its own runs. Held-out failures and the Brier score are added after the official runs.
+Failures of this plugin seen in its own runs. The official section comes from a surviving analysis, because the raw files were lost ([evidence/official-76a1475](evidence/official-76a1475/README.md)).
 
 ## Seen in practice runs
 
@@ -11,10 +11,21 @@ Failures of this plugin seen in its own runs. Held-out failures and the Brier sc
 | Classifier timed out and the run was blocked | Jev practice (`evidence/jev-experiment/README.md`) | The timeout left one call with unknown cost, which blocks further spending | No: usage was missing, not misread |
 | Routing cost more than the pinned frontier model | Practice trials 03 and 04 | Extra economy calls, then a cold re-read of the conversation after switching | No: the loss was priced before the switch and no compaction occurred |
 
+## Seen in the first official evaluation (`76a1475`)
+
+| Failure | Where | Cause | Matches a prediction? |
+|---|---|---|---|
+| Run stopped with unknown accounting | All five B trials | Gemini HTTP 429 with no pacing or retries | No: usage was missing, not misread |
+| Best never used the economy model | All five Best trials | Unknown scope sent the first call to Sol; its tool history then blocked Gemini | No: the floor worked as written |
+| The in-session test tool could not run the suite | `copier`, `hermes-webui`, `fusesoc`, `ytmusicapi` | Missing `git`, home directory or `auth` package; time or output limit | No |
+| Best cost more than A | `fusesoc` +33%, `pyinfra` +33%, `ytmusicapi` +16% | High effort and extra calls on the last two; more uncached input on `fusesoc` | No compaction occurred |
+
 ## Predictions so far
 
-| Scenario | Forecast | Seen in practice? |
+| Scenario | Forecast | Seen in practice or the first evaluation? |
 |---|---:|---|
 | Routing policy drift | 0.15 | No |
 | Prompt-cache loss after compaction | 0.45 | No compaction occurred |
-| Usage-accounting drift | 0.30 | No: every receipt matches the cost recomputed from its trace |
+| Usage-accounting drift | 0.30 | No: every practice receipt matches its trace, and the analysis found no mismatch in 303 official calls |
+
+With all three outcomes at 0, the Brier score is (0.0225 + 0.2025 + 0.0900) / 3 = **0.105**. It is provisional, because the official traces no longer exist.

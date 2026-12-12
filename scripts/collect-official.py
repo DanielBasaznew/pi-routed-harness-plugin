@@ -147,6 +147,7 @@ def render(chosen, ids, excluded) -> str:
                    + f' | {shown(t["hitRate"], "{:.1%}")} | {shown(t["latencyMs"] and t["latencyMs"] / 1000, "{:.2f} s")} | '
                    f'{shown(t["taskMs"] and t["taskMs"] / 1000, "{:.1f} s")} | {t["switches"]} |')
     out += ["", "Cost per passed task divides the cost of every attempt, failed ones included, by the number of passes.",
+            "", "An earlier official evaluation exists: see `evidence/official-76a1475/README.md`. Its raw files were lost.",
             "", "## Best against A", "", *compare(totals["A"], totals["Best"]), "",
             f"With {len(ids)} tasks and one attempt each, these differences are too few to separate from run-to-run variation.",
             "", "## Per task", "", "| Task | Configuration | Outcome | Reference cost | Calls | Agent time | Switches | Accounting |",
