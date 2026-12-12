@@ -1,0 +1,51 @@
+{
+  "mode": "Best",
+  "engine": "jev",
+  "classifierProvider": "opencode",
+  "policySha256": "31bd42ac3316ef015839247bb9d7e4ecfe475c742ac928049063ae30a0985ad1",
+  "sourcePolicySha256": "805706b4d7aea50d629b247a91a3e4d05b0e7aaf6e5c54a4aa86a89c9f4b82ba",
+  "sourcePolicyPath": "benchmark-jev-policy.json",
+  "dockerSeccompSha256": "0ea29991ecf82375006a1ff508e3dab2fe55e4fd2cb8977baed7f860efe8e986",
+  "manifests": {
+    "adaptive_interval_merge": "4a8b6370656dfc8e9d5c481bbefab024021ecf00cf133870ca27e536da537296"
+  },
+  "taskConfigs": {
+    "adaptive_interval_merge": "4aae0202924ab5364355938f123b2319d51ff687f5f2c2df2be0e0ad8253d256"
+  },
+  "codeRevision": {
+    "gitHead": "26abe83efe18952dde815dff247a3030b6339b13",
+    "gitDirty": true,
+    "runtimeSha256": "d5a8fc2121985985d7783e62794f478291e4e749687eea2a4926d98c1d60eb81",
+    "files": {
+      "benchmark_config.py": "cbbac3d1b8f2fb92ac14e2bb0e90571ffb8bda8ac409a4a38c899b2d6e840b0b",
+      "benchmark_results.py": "4e45d8c7a9c567016a8c00603120bb8cb3d59aab5703d922ac6bf5b69e667ed5",
+      "harbor_adapter.py": "2ccdcff46fb5ede4c72abe24d64e365dc7c8f4fe941b90c727f47f70ce91c0f6",
+      "harbor_credentials.py": "ffa9889123a9887b7aa3e524eceb172d962bfc500dc2791a684c82de8097a198",
+      "scripts/harbor-benchmark.py": "66ddaf0e324967f7379b6b5dd370e28f47e11b853013ae45570a85d7d77963ed",
+      "src/coding-task.ts": "179f58c0842c23d49cc1e35db948315bdb0e3b893ad8c7704e394b5a2472b805",
+      "src/cost.ts": "36cd7114ccf0d5697516813c9f8513570f6954ef2e3edb6120d3d59baf6716e3",
+      "src/engines.ts": "c00cb4e7b2501a7236c92052a13ff80e9abafd6d89d3a2505d911acb25d974ba",
+      "src/harbor-test-seccomp.ts": "1be42a321cf46a7d99706d8ab7441f9a6e258390cfcb0856d4c6af076b3155d3",
+      "src/index.ts": "5ad9106a495940885268f1cf6a224aeb2b9f06b8b5f6a945c3514bb741dc702e",
+      "src/jev.ts": "69b8f051f594ce85904ea4f680d1ba630bcc8269767b039bb4a761aef26caae5",
+      "src/ledger-journal.ts": "2fd4ecd83a50c83a269735973bc6ca9d9a30684b704d104a4b055aa05b075bee",
+      "src/policy.ts": "bc19b0c43edb814a1483ec8805eb8da38d35e0914d9815e49eb8976fcb88b7e3",
+      "src/probe-task.ts": "554a86d6b6516964e06aeb7ceea66fa15fbc6a2222b5f649d9231a69e4d2a68a",
+      "src/provider-history.ts": "f88d64f9ce624b6c2dc17d9cca28324046f62a79315fd3baf13d26aed2b0f31b",
+      "src/routing-context.ts": "2fce91f801589b0a1055dd766b5124d6eb0601e7424da17f0346df8b6052ff5f",
+      "src/scope.ts": "54756a58309c63d137346fd1fe17682a8d1801fa2ff75ee818e71999354a5da9",
+      "src/subtask.ts": "fac7f605a461e1600fa751d542427f6ca4e7ac70f13bd7596cac3cd2cde29b64"
+    }
+  },
+  "provenanceFiles": {
+    "policy": "provenance/policy.json",
+    "sourcePolicy": "provenance/source-policy.json",
+    "seccomp": "provenance/seccomp.json",
+    "manifests": {
+      "adaptive_interval_merge": "provenance/manifests/adaptive_interval_merge.json"
+    },
+    "taskConfigs": {
+      "adaptive_interval_merge": "provenance/task-configs/adaptive_interval_merge.toml"
+    }
+  }
+}

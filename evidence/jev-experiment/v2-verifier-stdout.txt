@@ -1,0 +1,14 @@
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
+
++ 'blocked'
+- 'settled'
+
+    at verifyAccounting (/tests/verify.cjs:64:10) {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 'blocked',
+  expected: 'settled',
+  operator: 'strictEqual',
+  diff: 'simple'
+}

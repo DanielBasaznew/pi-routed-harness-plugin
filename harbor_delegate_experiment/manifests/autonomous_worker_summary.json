@@ -1,0 +1,18 @@
+{
+  "workdir": "/workspace",
+  "verifiedScope": "ordinary",
+  "read": ["SUMMARY.md"],
+  "edit": ["SUMMARY.md"],
+  "repository": {
+    "readRoots": ["app", "docs", "tests"],
+    "editRoots": ["app"]
+  },
+  "tests": {
+    "unit": {
+      "runner": "node",
+      "path": "tests/queue.test.mjs"
+    }
+  },
+  "deadlineMs": 180000,
+  "maxTurns": 14
+}
