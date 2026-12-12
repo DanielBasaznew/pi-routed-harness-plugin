@@ -3,7 +3,7 @@
 
 Stop conditions (any one interrupts the trial): an unknown accounting call, a reservation breach, a budget_unknown
 block, reference spend above --max-spend-before-test before the first task_test or above --max-spend at any time, more
-than --max-failures provider failures, a credential value in any trace or artifact, the wall-clock limit, or an operator
+than --max-failures provider failures in the whole trial (recovered ones included), a credential value in any trace or artifact, the wall-clock limit, or an operator
 interrupt (Ctrl+C, terminal close or SIGTERM). Evidence is sealed in every case.
 
 Exactly one task and one trial per output directory. Credential values are read only to detect leaks; they are never
@@ -46,15 +46,17 @@ def violations(traces, logs, blobs, secrets, *, max_spend_before_test=0.5, max_f
             if not isinstance(row, dict):
                 continue
             budget = row.get("budgetAfter") or row.get("budget") or {}
+            # Amounts held for overloaded calls that may have been billed count towards every spend limit.
+            exposure = (budget.get("referenceEstimatedUsd") or 0) + (budget.get("unverifiedBoundUsd") or 0)
             if budget.get("unknownCalls", 0) > 0 or row.get("type") == "call_unobserved":
                 found.add("unknown_accounting_call")
             if row.get("type") == "reservation_breach":
                 found.add("reservation_breach")
             if row.get("type") == "route_blocked" and b"budget_unknown" in line:
                 found.add("budget_unknown_block")
-            if not tested and (budget.get("referenceEstimatedUsd") or 0) > max_spend_before_test:
+            if not tested and exposure > max_spend_before_test:
                 found.add("spend_limit_before_first_test")
-            if max_spend is not None and (budget.get("referenceEstimatedUsd") or 0) > max_spend:
+            if max_spend is not None and exposure > max_spend:
                 found.add("spend_limit")
             if row.get("type") == "call" and row.get("failure"):
                 count += 1
@@ -64,6 +66,20 @@ def violations(traces, logs, blobs, secrets, *, max_spend_before_test=0.5, max_f
     if any(secret in blob for secret in secrets for blob in (*traces, *logs, *blobs)):
         found.add("credential_exposure")
     return sorted(found)
+
+
+def held_calls(traces) -> dict:
+    """Overloaded calls held at an estimate. Not a stop condition: the policy allows a bounded retry after them."""
+    calls, held = 0, 0.0
+    for blob in traces:
+        for line in blob.splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            budget = (row.get("budgetAfter") or row.get("budget") or {}) if isinstance(row, dict) else {}
+            calls, held = max(calls, budget.get("unverifiedCalls", 0)), max(held, budget.get("unverifiedBoundUsd", 0))
+    return {"calls": calls, "estimatedUpperUsd": held}
 
 
 def trial_resources(names, task: str) -> list[str]:
@@ -216,7 +232,8 @@ def main(argv=None) -> int:
     final_violations = check(artifact_bytes(out))
     left_containers, left_networks = new_resources()
     result = {"exit": proc.returncode, "wallSeconds": round(time.time() - started, 1), "aborted": aborted,
-              "postRunViolations": final_violations, "removedTrialResources": removed,
+              "postRunViolations": final_violations, "heldOverloadedCalls": held_calls(sources()[0]),
+              "observeOnly": args.observe_only, "removedTrialResources": removed,
               "leftoverTrialResources": left_containers + left_networks}
     (out / "monitor.json").write_text(json.dumps(result, indent=2) + "\n")
     seal(out)

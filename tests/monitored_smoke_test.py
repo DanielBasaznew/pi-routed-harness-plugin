@@ -44,6 +44,14 @@ class StopConditions(unittest.TestCase):
         self.assertEqual(self.check(trace(failed, failed)), [])
         self.assertEqual(self.check(trace(call(0.6)), logs=[b'{"toolName":"task_test"}']), [])
 
+    def test_a_held_overload_is_not_a_stop_but_counts_towards_spend_limits(self):
+        held = {"type": "call", "failure": {"kind": "overloaded"},
+                "budgetAfter": {"unknownCalls": 0, "unverifiedCalls": 1, "unverifiedBoundUsd": 0.4, "referenceEstimatedUsd": 0.05}}
+        self.assertEqual(self.check(trace(held)), [])
+        self.assertEqual(monitor.held_calls(trace(held)), {"calls": 1, "estimatedUpperUsd": 0.4})
+        held["budgetAfter"]["referenceEstimatedUsd"] = 0.2
+        self.assertEqual(self.check(trace(held)), ["spend_limit_before_first_test"])
+
     def test_total_spend_limit_applies_after_the_first_test(self):
         log = [b'{"toolName":"task_test"}']
         self.assertEqual(monitor.violations(trace(call(1.2)), log, [], [SECRET], max_spend=1.0), ["spend_limit"])

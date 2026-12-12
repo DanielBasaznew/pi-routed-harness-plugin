@@ -43,12 +43,16 @@ The official trials ran on `76a1475` before this work began ([evidence/official-
 
 | Finding | Evidence | Disposition |
 |---|---|---|
-| A configured retry could never run after a 503: the call became "unknown", which blocks every later call | New offline test sent one request where three were expected | Fixed: the worst case is held against the ceiling, accounting stays incomplete |
+| A configured retry could never run after a 503: the call became "unknown", which blocks every later call | New offline test sent one request where three were expected | Fixed: an upper estimate is held against the ceiling, accounting stays incomplete |
 | The same for a delegated child, which then blocked its parent | New offline test | Fixed |
 | The pytest sandbox had no home directory | `hermes-webui` in the first evaluation | Fixed: private empty `/tmp` home; host home stays invisible |
 | No `git` in the sandbox | `copier` | Deferred: mounting `git` and its helpers widens the sandbox |
 | `auth` packages cannot be read | `ytmusicapi` | Kept: protected-path rule |
 | Sol cannot hand back to Gemini after a tool call | Pi 1.8.0 replay | Externally constrained |
+
+The final review then made the 503 rule identical for parent and child calls (exactly one observed HTTP 5xx and no output; wording alone stays unknown), made held amounts count in the monitor's spend limits and in journal recovery, and fixed the runner's handling of in-flight calls, interrupted backups and repeated unsent attempts.
+
+Provenance of the home-directory fix: the failure was first seen in a held-out run. Any program that looks up `~` fails without `HOME`, whatever the repository, so the repair is general; it names no task, gives no new file or network access, and points to the empty in-memory `/tmp` the sandbox already had. It may still help a held-out task, which is one reason the new run is not comparable with the first.
 
 The sandbox and `git`/`auth` findings come from held-out runs. No routing threshold, prompt, model or price was changed in this pass.
 
@@ -57,9 +61,10 @@ The sandbox and `git`/`auth` findings come from held-out runs. No routing thresh
 A separate evaluation, authorized by the Lead Tutor (as reported by the author). It does not replace the original or reproduction results.
 
 - **Tasks and configuration:** all five ids in `HELDOUT.md`, Best only, `weighted` engine, `benchmark-practice-policy.json`, the same manifests, `maxTurns` 24 and deadline 600 s.
-- **One implementation:** `scripts/best-after-fix.py` records the commit and policy hash and refuses to continue under different ones.
-- **One attempt:** a task that sent a request is never run again. One that failed before sending anything is kept aside and may be run.
-- **No extra stop conditions:** the monitor records them but only credential exposure or a 30-minute wall limit stops a trial.
+- **One implementation:** `scripts/best-after-fix.py` records the commit, policy and manifest hashes and checks them before every task. It refuses to run with any uncommitted or untracked file outside `interim/`.
+- **One attempt:** a task that sent a request, or may have, is never run again, including a first call cut off in flight. One that provably sent nothing is kept aside, backed up, counted in `outcomes.json` and may be run.
+- **No extra stop conditions:** the monitor records them, but only credential exposure, a 30-minute wall limit or the operator stops a trial. The router's own rules still apply: the $8.50 ceiling, bounded retries, and blocking after a call with unknown cost.
+- **Outcomes:** `outcomes.json` lists verifier result, provider failures, accounting, aborts and unsent attempts separately. A 503 that was retried leaves accounting incomplete, so that task's cost is a lower figure than the true one may be.
 - **Evidence:** a directory per task on disk, checksummed, backed up to a second directory after each task. `--export` writes `runs/best-after-fix/` and `traces/best-after-fix/` after a credential scan, with the home path replaced.
 
 ```sh
