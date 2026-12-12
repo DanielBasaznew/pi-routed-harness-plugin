@@ -1,0 +1,15 @@
+{
+  "reproductionLabel": "reproduction_76a1475",
+  "sourceCommit": "76a147565ab256bbd15021b68b71b6c1a77cfda3",
+  "mode": "A",
+  "taskId": "copier-org__copier-2646",
+  "trialDir": "copier-org__copier-2646__fzX7CfE",
+  "privateArchivePath": "~/10academy/evidence-archive/official-76a1475-reproduction/A/job/2026-12-12__12-01-05/copier-org__copier-2646__fzX7CfE",
+  "sourceChecksumsSha256": {
+    "result.json": "aac362abcdace39f08074c82f60f31be2550e60913a761087c7e79fa99bef1a8",
+    "trace.jsonl": "4cf3405ef55035248007eab95f960edd7b47b5b9ea96b13b194edb3f6f7757e7",
+    "ledger.jsonl": "580979759bc21462255e0c746b8000b1969f50066483a48bbcc0b9718c138662",
+    "trajectory.json": "58ade6f61ea2a929eb3358f496716ee631dc63259464781a47c264783722e2ee",
+    "reward.txt": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+  }
+}
